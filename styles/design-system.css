@@ -643,13 +643,18 @@ button {
   line-height: 1;
 }
 
-/* 自由目标与排序控制条 */
+/* 自由目标与排序控制条（横跨 Banner 顶行，3 组稳居一行） */
 .hero-controls-row {
+  grid-column: 1 / -1;
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin-bottom: 14px;
+  padding-bottom: 16px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 253, 249, 0.14);
 }
 
 .hero-pill-group {
@@ -715,13 +720,15 @@ button {
 }
 
 .hero-refresh-btn {
-  padding: 5px 12px;
+  margin-left: auto;
+  padding: 5px 13px;
   border-radius: 99px;
   border: 1px solid rgba(255, 253, 249, 0.28);
   background: rgba(255, 253, 249, 0.12);
   color: #FFFDF9;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   transition: all 0.18s ease;
 }
 

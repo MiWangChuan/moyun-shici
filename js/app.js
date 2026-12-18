@@ -229,38 +229,38 @@ function renderDashboard() {
   return `
     <div class="page-container">
       <section class="hero-banner" data-watermark="${escapeHtml(watermark)}">
-        <div>
-          <div class="hero-controls-row">
-            <div class="hero-pill-group" role="group" aria-label="排序方式">
-              <span class="hero-pill-label">排序</span>
-              <button type="button" class="hero-pill-btn ${sortMode === 'freq' ? 'active' : ''}" data-set-sort="freq">按考频</button>
-              <button type="button" class="hero-pill-btn ${sortMode === 'grade' ? 'active' : ''}" data-set-sort="grade">按课本年级</button>
-              <button type="button" class="hero-pill-btn ${sortMode === 'letter' ? 'active' : ''}" data-set-sort="letter">按音序</button>
-            </div>
-
-            <div class="hero-pill-group" role="group" aria-label="今日学习数量">
-              <span class="hero-pill-label">今天学</span>
-              ${presets
-                .map(
-                  (n) =>
-                    `<button type="button" class="hero-pill-btn ${dailyCount === n ? 'active' : ''}" data-set-daily="${n}">${n}个</button>`
-                )
-                .join('')}
-              <input
-                type="number"
-                min="1"
-                max="20"
-                id="custom-daily-input"
-                class="hero-custom-num"
-                placeholder="自定"
-                value="${presets.includes(dailyCount) ? '' : dailyCount}"
-                title="输入 1-20 自定义今日学习个数"
-              />
-            </div>
-
-            <button type="button" class="hero-refresh-btn" id="btn-refresh-batch" title="按当前排序重新抽取未过关的新词">↻ 换一批未过关</button>
+        <div class="hero-controls-row">
+          <div class="hero-pill-group" role="group" aria-label="排序方式">
+            <span class="hero-pill-label">排序</span>
+            <button type="button" class="hero-pill-btn ${sortMode === 'freq' ? 'active' : ''}" data-set-sort="freq">按考频</button>
+            <button type="button" class="hero-pill-btn ${sortMode === 'grade' ? 'active' : ''}" data-set-sort="grade">按课本年级</button>
+            <button type="button" class="hero-pill-btn ${sortMode === 'letter' ? 'active' : ''}" data-set-sort="letter">按音序</button>
           </div>
 
+          <div class="hero-pill-group" role="group" aria-label="今日学习数量">
+            <span class="hero-pill-label">今天学</span>
+            ${presets
+              .map(
+                (n) =>
+                  `<button type="button" class="hero-pill-btn ${dailyCount === n ? 'active' : ''}" data-set-daily="${n}">${n}个</button>`
+              )
+              .join('')}
+            <input
+              type="number"
+              min="1"
+              max="20"
+              id="custom-daily-input"
+              class="hero-custom-num"
+              placeholder="自定"
+              value="${presets.includes(dailyCount) ? '' : dailyCount}"
+              title="输入 1-20 自定义今日学习个数"
+            />
+          </div>
+
+          <button type="button" class="hero-refresh-btn" id="btn-refresh-batch" title="按当前排序重新抽取未过关的新词">↻ 换一批未过关</button>
+        </div>
+
+        <div>
           <h2 class="hero-title">先解字源本义，再入语境迁移</h2>
           <p class="hero-desc">当前按「${sortLabelMap[sortMode]}」为你安排了 ${todayWords.length} 个实词。刷过关的词会自动变色点亮，也可随时调整今天想学的数量。</p>
         </div>
