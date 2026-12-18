@@ -1,4 +1,4 @@
-const CACHE_NAME = 'moyun-shici-v1';
+const CACHE_NAME = 'moyun-shici-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -8,10 +8,9 @@ const ASSETS = [
   './js/store.js',
   './js/utils.js',
   './data/catalog.js',
-  './data/day1.js',
-  './assets/glyphs/01_an.webp',
-  './assets/glyphs/02_bai.webp',
-  './assets/glyphs/03_bei.webp',
+  './data/words_all.json',
+  './data/function_words.json',
+  './data/culture_all.json',
   './assets/icons/apple-touch-icon.png',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',

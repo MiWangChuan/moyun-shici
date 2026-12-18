@@ -562,7 +562,7 @@ button {
 }
 
 .hero-banner::after {
-  content: "安白被";
+  content: attr(data-watermark);
   position: absolute;
   right: -12px;
   bottom: -36px;
@@ -573,6 +573,113 @@ button {
   letter-spacing: 0.1em;
   pointer-events: none;
   line-height: 1;
+}
+
+/* 40 天快捷切换器 */
+.day-switcher-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(255, 253, 249, 0.14);
+  border: 1px solid rgba(255, 253, 249, 0.22);
+  border-radius: 99px;
+  padding: 4px 6px;
+  margin-bottom: 12px;
+}
+
+.day-step-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: #FFFDF9;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  transition: background 0.18s ease;
+}
+
+.day-step-btn:hover:not(:disabled) {
+  background: rgba(255, 253, 249, 0.2);
+}
+
+.day-step-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.day-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: none;
+  color: #FFFDF9;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 2px 8px;
+  cursor: pointer;
+  outline: none;
+}
+
+.day-select option {
+  color: var(--ink-primary);
+  background: var(--paper-elevated);
+}
+
+/* 专题横向胶囊切换栏（12 虚词 / 10 文化常识） */
+.topic-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.topic-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 10px;
+  background: var(--paper-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  transition: all 0.18s ease;
+}
+
+.topic-pill:hover {
+  border-color: var(--celadon-border);
+  color: var(--ink-primary);
+}
+
+.topic-pill.active {
+  background: var(--celadon);
+  color: #FFFDF9;
+  border-color: var(--celadon);
+  box-shadow: 0 3px 10px rgba(42, 91, 78, 0.2);
+}
+
+.wall-search-input {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-medium);
+  background: var(--paper-elevated);
+  font-size: 13.5px;
+  width: 210px;
+  outline: none;
+  transition: all 0.18s ease;
+}
+
+.wall-search-input:focus {
+  border-color: var(--celadon);
+  box-shadow: 0 0 0 3px var(--celadon-soft);
+}
+
+.wall-tile.in-progress {
+  background: rgba(178, 125, 44, 0.08);
+  border-color: var(--ochre-border);
 }
 
 .hero-eyebrow {

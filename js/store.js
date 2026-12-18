@@ -1,31 +1,45 @@
-// 本地持久化状态管理（单设备 localStorage）
-const STORAGE_KEY = 'moyun_shici_v1';
+// 本地持久化状态管理（单设备 localStorage · 全量 120 实词 / 12 虚词 / 10 文化常识）
+const STORAGE_KEY = 'moyun_shici_v2';
+const LEGACY_KEY = 'moyun_shici_v1';
 
 const defaultState = {
-  // 每个实词的学习记录：{ [wordId]: { learned: bool, modernDone: bool, storyDone: bool, passagesDone: { [qId]: { value, correct } } } }
+  currentDay: 1,
+  // { [wordId]: { learned, modernAnswers, modernChecked, storyBlanks, storyChecked, passageAnswers } }
   words: {},
-  // 虚词 01 之 归类：{ [sentenceId]: bucketId }
-  zhiAssignments: {},
-  zhiChecked: false,
-  // 文化常识 01 已翻阅/掌握：{ [itemId]: true }
+  // 12 个虚词各自归类：{ [fwCode]: { assignments: { [sId]: bucketId }, checked: bool } }
+  fwProgress: {},
+  // 10 组文化常识掌握：{ [itemId]: true }
   cultureMastered: {},
-  cultureQuizBest: 0,
-  // 错题本：[{ id, wordChar, sourceLabel, prompt, userAnswer, correctAnswer, methodTag, analysis, timestamp }]
+  // 错题本
   mistakes: [],
 };
 
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return structuredClone(defaultState);
-    const parsed = JSON.parse(raw);
-    return {
-      ...structuredClone(defaultState),
-      ...parsed,
-    };
+    if (raw) {
+      return { ...structuredClone(defaultState), ...JSON.parse(raw) };
+    }
+    // 温和迁移 v1 Day 1 体验版进度
+    const legacyRaw = localStorage.getItem(LEGACY_KEY);
+    if (legacyRaw) {
+      const old = JSON.parse(legacyRaw);
+      const migrated = structuredClone(defaultState);
+      migrated.words = old.words || {};
+      migrated.cultureMastered = old.cultureMastered || {};
+      migrated.mistakes = old.mistakes || [];
+      if (old.zhiAssignments && Object.keys(old.zhiAssignments).length) {
+        migrated.fwProgress['01'] = {
+          assignments: old.zhiAssignments,
+          checked: Boolean(old.zhiChecked),
+        };
+      }
+      return migrated;
+    }
   } catch {
-    return structuredClone(defaultState);
+    // ignore
   }
+  return structuredClone(defaultState);
 }
 
 export const store = {
@@ -37,6 +51,11 @@ export const store = {
     } catch (e) {
       console.warn('localStorage save failed:', e);
     }
+  },
+
+  setCurrentDay(day) {
+    this.state.currentDay = Math.max(1, Math.min(40, Number(day) || 1));
+    this.save();
   },
 
   ensureWord(wordId) {
@@ -51,6 +70,13 @@ export const store = {
       };
     }
     return this.state.words[wordId];
+  },
+
+  ensureFw(code) {
+    if (!this.state.fwProgress[code]) {
+      this.state.fwProgress[code] = { assignments: {}, checked: false };
+    }
+    return this.state.fwProgress[code];
   },
 
   markLearned(wordId) {
@@ -98,28 +124,62 @@ export const store = {
 
   getWordCompletion(word) {
     const w = this.state.words[word.id];
-    if (!w) return { doneSteps: 0, totalSteps: word.storyPractice ? 4 : 3, pct: 0 };
-    const totalSteps = word.storyPractice ? 4 : 3;
+    const hasStory = Boolean(word.storyPractice && word.storyPractice.segments && word.storyPractice.segments.length);
+    const hasModern = Boolean(word.modernPractice && word.modernPractice.length);
+    const hasPassages = Boolean(word.passages && word.passages.length);
+    const totalSteps = 1 + (hasModern ? 1 : 0) + (hasStory ? 1 : 0) + (hasPassages ? 1 : 0);
+    if (!w) return { doneSteps: 0, totalSteps, pct: 0 };
+
     let done = 0;
     if (w.learned) done++;
-    if (w.modernChecked) done++;
-    if (word.storyPractice && w.storyChecked) done++;
-    const allQIds = word.passages.flatMap((p) => p.questions.map((q) => q.id));
-    const answeredCount = allQIds.filter((id) => w.passageAnswers && w.passageAnswers[id]).length;
-    if (answeredCount === allQIds.length && allQIds.length > 0) done++;
+    if (hasModern && w.modernChecked) done++;
+    if (hasStory && w.storyChecked) done++;
+    if (hasPassages) {
+      const allQIds = word.passages.flatMap((p) => (p.questions || []).map((q) => q.id));
+      const answeredCount = allQIds.filter((id) => w.passageAnswers && w.passageAnswers[id]).length;
+      if (answeredCount === allQIds.length && allQIds.length > 0) done++;
+    }
     return { doneSteps: done, totalSteps, pct: Math.round((done / totalSteps) * 100) };
   },
 
-  getDay1Summary(words) {
+  getDaySummary(wordsInDay) {
+    if (!wordsInDay.length) return { avgPct: 0, masteredWords: 0, totalWords: 0 };
     let totalPct = 0;
     let masteredWords = 0;
-    words.forEach((word) => {
+    wordsInDay.forEach((word) => {
       const c = this.getWordCompletion(word);
       totalPct += c.pct;
       if (c.pct === 100) masteredWords++;
     });
-    const avgPct = Math.round(totalPct / words.length);
-    return { avgPct, masteredWords, totalWords: words.length };
+    return {
+      avgPct: Math.round(totalPct / wordsInDay.length),
+      masteredWords,
+      totalWords: wordsInDay.length,
+    };
+  },
+
+  getGlobalSummary(allWords) {
+    let mastered = 0;
+    let inProgress = 0;
+    allWords.forEach((w) => {
+      const c = this.getWordCompletion(w);
+      if (c.pct === 100) mastered++;
+      else if (c.pct > 0) inProgress++;
+    });
+    return {
+      mastered,
+      inProgress,
+      total: allWords.length,
+      pct: allWords.length ? Math.round((mastered / allWords.length) * 100) : 0,
+    };
+  },
+
+  getTotalFwAssigned() {
+    let total = 0;
+    Object.values(this.state.fwProgress).forEach((fp) => {
+      total += Object.keys(fp.assignments || {}).length;
+    });
+    return total;
   },
 
   resetAll() {

@@ -1,9 +1,13 @@
 import { FULL_CATALOG, EIGHT_METHODS } from '../data/catalog.js';
-import { WORDS_DATA, FUNCTION_WORD_ZHI, CULTURE_TOPIC_01 } from '../data/day1.js';
 import { store } from './store.js';
 import { renderClassical, renderTranslation, checkFillAnswer, showToast, escapeHtml, speakText, stopSpeaking } from './utils.js';
 
-// 统一极简线框 SVG 图标集（1.75px stroke, Apple / Lucide 质感）
+// 全量题库（启动时并行拉取 JSON）
+let WORDS_DATA = [];
+let FUNCTION_WORDS = [];
+let CULTURE_TOPICS = [];
+
+// 统一极简线框 SVG 图标集（1.8px stroke, Apple / Lucide 质感）
 const ICONS = {
   volume: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
   book: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>`,
@@ -14,48 +18,80 @@ const ICONS = {
   bolt: `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
 };
 
-// 为单个实词（含多音字）生成发音按钮 HTML
+// 常见文言多音字单字朗读映射（确保多音胶囊读出准确音节）
+const POLYPHONE_SPEAK_MAP = {
+  '被|pī': '披',
+  '行|háng': '航',
+  '好|hào': '号',
+  '度|duó': '夺',
+  '间|jiàn': '见',
+  '见|xiàn': '现',
+  '将|jiàng': '匠',
+  '少|shào': '哨',
+  '舍|shè': '社',
+  '说|shuì': '税',
+  '说|yuè': '悦',
+  '数|shǔ': '暑',
+  '数|shuò': '硕',
+  '属|zhǔ': '嘱',
+  '相|xiàng': '象',
+  '遗|wèi': '位',
+  '语|yù': '玉',
+  '鲜|xiǎn': '显',
+  '胜|shēng': '生',
+  '率|shuài': '帅',
+  '称|chèn': '衬',
+  '比|bì': '必',
+  '塞|sài': '赛',
+  '传|zhuàn': '撰',
+  '强|qiǎng': '抢',
+  '亡|wú': '无',
+  '为|wèi': '位',
+};
+
 function renderWordPronounceBtns(word) {
-  // 多音字映射：被 pī -> 读“披”，bèi -> 读“被”
-  const readings = word.pinyin.split(/[；;]/).map((s) => s.trim()).filter(Boolean);
+  const readings = String(word.pinyin || '')
+    .split(/[；;、,，/]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!readings.length) return '';
   return readings
     .map((py, idx) => {
-      let speakChar = word.char;
-      if (word.char === '被' && py.includes('pī')) speakChar = '披';
-      return `<button type="button" class="speak-btn" data-speak="${escapeHtml(speakChar)}" data-speak-rate="0.82" data-speak-key="word-${word.id}-${idx}" title="点击听「${word.char} (${py})」标准读音">${ICONS.volume}<span>${py}</span></button>`;
+      const speakChar = POLYPHONE_SPEAK_MAP[`${word.char}|${py}`] || word.char;
+      return `<button type="button" class="speak-btn" data-speak="${escapeHtml(speakChar)}" data-speak-rate="0.82" data-speak-key="word-${word.id}-${idx}" title="点击听「${word.char} (${py})」标准读音">${ICONS.volume}<span>${escapeHtml(py)}</span></button>`;
     })
     .join('');
 }
 
-// 运行时 UI 状态（非持久化的当前交互态）
+// 运行时 UI 状态
 const ui = {
+  loaded: false,
   route: 'dashboard', // 'dashboard' | 'word' | 'catalog' | 'zhi' | 'culture' | 'mistakes'
   activeWordId: 1,
-  activeStep: 'learn', // 'learn' | 'modern' | 'story' | 'passage'
+  activeStep: 'learn',
   activePassageIdx: 0,
-  // Step 1 交互态
   maskMode: false,
   revealedMasks: new Set(),
-  expandedTreeNodes: new Set(['n1', 'b1', 'be1']), // 默认展开本义，支持逐步点击推演
+  expandedTreeNodes: new Set(),
   treeExpandAll: true,
-  // Step 3 故事填空当前激活的空位
   activeStoryBlank: 0,
-  // Step 4 已展开方法提示的题号、已展开注释的气泡
   openedHints: new Set(),
   activeNoteKey: null,
-  // 120 墙排序
-  wallSort: 'day', // 'day' | 'freq' | 'letter'
-  // 虚词实验室
+  // 120 墙
+  wallSort: 'day',
+  wallQuery: '',
+  // 虚词实验室（01 之 ~ 12 焉）
+  activeFwCode: '01',
   selectedZhiSentence: null,
   zhiGradeFilter: 'all',
-  // 文化常识
-  cultureMode: 'cards', // 'cards' | 'quiz'
+  // 文化常识（01 ~ 10）
+  activeCultureCode: '01',
+  cultureMode: 'cards',
   flippedCards: new Set(),
   quizIndex: 0,
   quizScore: 0,
   quizAnswered: null,
   quizList: [],
-  // 方法点拨抽屉
   drawerOpen: false,
 };
 
@@ -63,22 +99,36 @@ function getActiveWord() {
   return WORDS_DATA.find((w) => w.id === ui.activeWordId) || WORDS_DATA[0];
 }
 
+function getWordsForDay(day) {
+  return WORDS_DATA.filter((w) => w.day === day);
+}
+
+function getActiveFw() {
+  return FUNCTION_WORDS.find((f) => f.code === ui.activeFwCode) || FUNCTION_WORDS[0];
+}
+
+function getActiveCulture() {
+  return CULTURE_TOPICS.find((c) => c.code === ui.activeCultureCode) || CULTURE_TOPICS[0];
+}
+
 // ============================================================================
 // 顶部通栏导航渲染（上下结构）
 // ============================================================================
 function renderTopbar() {
   const topbar = document.getElementById('topbar');
-  const day1 = store.getDay1Summary(WORDS_DATA);
+  const globalSum = store.getGlobalSummary(WORDS_DATA);
   const mistakeCount = store.state.mistakes.length;
-  const zhiDoneCount = Object.keys(store.state.zhiAssignments).length;
+  const totalFwSentences = FUNCTION_WORDS.reduce((acc, f) => acc + (f.sentences ? f.sentences.length : 0), 0);
+  const fwDoneCount = store.getTotalFwAssigned();
+  const totalCultureItems = CULTURE_TOPICS.reduce((acc, c) => acc + (c.items ? c.items.length : 0), 0);
   const cultureDoneCount = Object.keys(store.state.cultureMastered).length;
 
   const navItems = [
-    { id: 'dashboard', label: '今日书案', badge: 'Day 1' },
-    { id: 'word', label: '实词精研', badge: `${day1.masteredWords}/3` },
+    { id: 'dashboard', label: '今日书案', badge: `Day ${store.state.currentDay}` },
+    { id: 'word', label: '实词精研', badge: `${globalSum.mastered}/120` },
     { id: 'catalog', label: '120 实词墙', badge: '' },
-    { id: 'zhi', label: '虚词 · 之', badge: `${zhiDoneCount}/20` },
-    { id: 'culture', label: '文化常识', badge: `${cultureDoneCount}/10` },
+    { id: 'zhi', label: '12 虚词', badge: `${fwDoneCount}/${totalFwSentences}` },
+    { id: 'culture', label: '文化常识', badge: `${cultureDoneCount}/${totalCultureItems}` },
     { id: 'mistakes', label: '错题札记', badge: mistakeCount ? `${mistakeCount}` : '', alert: mistakeCount > 0 },
   ];
 
@@ -106,12 +156,12 @@ function renderTopbar() {
       </nav>
 
       <div class="topbar-actions">
-        <div class="topbar-progress-pill" title="Day 1（安、白、被）完成度">
-          <span>Day 1</span>
+        <div class="topbar-progress-pill" title="全书 120 实词精通进度">
+          <span>全书</span>
           <div class="mini-progress-track">
-            <div class="mini-progress-fill" style="width:${day1.avgPct}%"></div>
+            <div class="mini-progress-fill" style="width:${globalSum.pct}%"></div>
           </div>
-          <span style="color:var(--celadon);font-variant-numeric:tabular-nums;">${day1.avgPct}%</span>
+          <span style="color:var(--celadon);font-variant-numeric:tabular-nums;">${globalSum.pct}%</span>
         </div>
         <button class="topbar-method-btn" id="open-methods-drawer">
           ${ICONS.book}<span>8 大推断法</span>
@@ -122,49 +172,66 @@ function renderTopbar() {
 }
 
 // ============================================================================
-// 视图 1：今日书案（Dashboard）
+// 视图 1：今日书案（40 天自由切换）
 // ============================================================================
 function renderDashboard() {
-  const day1 = store.getDay1Summary(WORDS_DATA);
-  const zhiDoneCount = Object.keys(store.state.zhiAssignments).length;
-  const cultureDoneCount = Object.keys(store.state.cultureMastered).length;
+  const curDay = store.state.currentDay;
+  const dayWords = getWordsForDay(curDay);
+  const daySum = store.getDaySummary(dayWords);
+  const globalSum = store.getGlobalSummary(WORDS_DATA);
+  const watermark = dayWords.map((w) => w.char).join('');
+  const dayWordNames = dayWords.map((w) => w.char).join('、');
+
+  const dayOptions = Array.from({ length: 40 }, (_, i) => {
+    const d = i + 1;
+    const ws = getWordsForDay(d).map((w) => w.char).join('');
+    return `<option value="${d}" ${d === curDay ? 'selected' : ''}>DAY ${String(d).padStart(2, '0')} / 40 · ${ws}</option>`;
+  }).join('');
 
   return `
     <div class="page-container">
-      <section class="hero-banner">
+      <section class="hero-banner" data-watermark="${escapeHtml(watermark)}">
         <div>
-          <div class="hero-eyebrow"><span class="hero-dot"></span> DAY 01 / 40 · 万唯中考实词迁移练</div>
+          <div class="day-switcher-bar">
+            <button type="button" class="day-step-btn" data-step-day="-1" ${curDay <= 1 ? 'disabled' : ''} title="上一天">‹</button>
+            <select class="day-select" id="day-selector" aria-label="切换学习天数">
+              ${dayOptions}
+            </select>
+            <button type="button" class="day-step-btn" data-step-day="1" ${curDay >= 40 ? 'disabled' : ''} title="下一天">›</button>
+          </div>
           <h2 class="hero-title">先解字源本义，再入语境迁移</h2>
-          <p class="hero-desc">今日精研 3 个常考实词（安、白、被），搭配 1 组高频虚词「之」归类实验与 1 组古代官职文化常识。每道课外题默认隐藏提示，先独立推断，再核对译文。</p>
+          <p class="hero-desc">第 ${curDay} 天精研 3 个中考常考实词（${dayWordNames}）。每道课外迁移题默认隐藏推断提示，先结合语境独立作答，提交后自动展开解析与全文对照译文。</p>
         </div>
         <div class="hero-stats">
           <div class="hero-stat-box">
-            <div class="hero-stat-num">${day1.avgPct}%</div>
-            <div class="hero-stat-label">今日主线进度</div>
+            <div class="hero-stat-num">${daySum.avgPct}%</div>
+            <div class="hero-stat-label">第 ${curDay} 天进度</div>
           </div>
           <div class="hero-stat-box">
-            <div class="hero-stat-num">${zhiDoneCount}<span style="font-size:14px;opacity:0.65">/20</span></div>
-            <div class="hero-stat-label">虚词「之」归类</div>
+            <div class="hero-stat-num">${globalSum.mastered}<span style="font-size:14px;opacity:0.65">/120</span></div>
+            <div class="hero-stat-label">全书已精通</div>
           </div>
           <div class="hero-stat-box">
-            <div class="hero-stat-num">${cultureDoneCount}<span style="font-size:14px;opacity:0.65">/10</span></div>
-            <div class="hero-stat-label">文化常识掌握</div>
+            <div class="hero-stat-num">${store.state.mistakes.length}</div>
+            <div class="hero-stat-label">待攻克错题</div>
           </div>
         </div>
       </section>
 
       <div class="section-heading">
-        <h2>今日实词 · 第 1 天</h2>
-        <span>点击任意卡片进入四步精研工作台</span>
+        <h2>第 ${curDay} 天实词 · ${dayWordNames}</h2>
+        <span>点击任意卡片进入精研工作台 · 顶部可自由切换 40 天计划</span>
       </div>
 
       <div class="day-words-grid">
-        ${WORDS_DATA.map((word) => {
-          const comp = store.getWordCompletion(word);
-          const highItem = word.senses.flatMap((s) => s.items).find((i) => i.highFreq);
-          const statusClass = comp.pct === 100 ? 'done' : comp.pct > 0 ? 'progress' : '';
-          const statusText = comp.pct === 100 ? '已完成全部闭环' : comp.pct > 0 ? `已完成 ${comp.doneSteps}/${comp.totalSteps} 步` : '尚未开始';
-          return `
+        ${dayWords
+          .map((word) => {
+            const comp = store.getWordCompletion(word);
+            const highItem = (word.senses || []).flatMap((s) => s.items || []).find((i) => i.highFreq)
+              || (word.senses && word.senses[0] && word.senses[0].items && word.senses[0].items[0]);
+            const statusClass = comp.pct === 100 ? 'done' : comp.pct > 0 ? 'progress' : '';
+            const statusText = comp.pct === 100 ? '已完成全部闭环' : comp.pct > 0 ? `已完成 ${comp.doneSteps}/${comp.totalSteps} 步` : '尚未开始';
+            return `
             <article class="word-entry-card" data-open-word="${word.id}">
               <div class="word-entry-top">
                 <div class="word-entry-glyph">
@@ -178,10 +245,10 @@ function renderDashboard() {
                 </div>
                 <span class="word-freq-pill">教材 ${word.freq} 次</span>
               </div>
-              <p class="word-entry-origin">${word.etymology.type} · ${word.etymology.originalMeaning}</p>
+              <p class="word-entry-origin">${escapeHtml(word.etymology.type || '汉字')} · ${escapeHtml(word.etymology.originalMeaning || word.etymology.originDesc || '')}</p>
               ${
                 highItem
-                  ? `<div class="word-high-sense"><span class="seal-tag high-freq">高频</span><span>${highItem.meaning}</span></div>`
+                  ? `<div class="word-high-sense"><span class="seal-tag ${highItem.highFreq ? 'high-freq' : 'idiom'}">${highItem.highFreq ? '高频' : '常考'}</span><span>${escapeHtml(highItem.meaning)}</span></div>`
                   : ''
               }
               <div class="word-entry-footer">
@@ -190,12 +257,13 @@ function renderDashboard() {
               </div>
             </article>
           `;
-        }).join('')}
+          })
+          .join('')}
       </div>
 
       <div class="section-heading">
-        <h2>今日附录拓展 · 虚词与文化常识</h2>
-        <span>打通课外文言文读懂障碍</span>
+        <h2>全书附录专题 · 12 虚词与 10 大文化常识</h2>
+        <span>随时穿插练习，打通课外文言文读懂障碍</span>
       </div>
 
       <div class="bonus-grid">
@@ -203,8 +271,8 @@ function renderDashboard() {
           <div style="display:flex;align-items:center;gap:18px;">
             <div class="bonus-char-box zhi">之</div>
             <div class="bonus-info">
-              <h3>附录 1 · 虚词归类实验室（01 之）</h3>
-              <p>从《爱莲说》切入，把七至九年级 20 句教材原句拖拽/点选归入 8 大用法桶，配速记口诀。</p>
+              <h3>附录 1 · 中考常考虚词 12 个</h3>
+              <p>完整收录「之、其、而、以、于、虽、乃、为、且、则、然、焉」，173 句教材原句拖拽/点选归类。</p>
             </div>
           </div>
           <span class="word-start-link">进入 →</span>
@@ -214,8 +282,8 @@ function renderDashboard() {
           <div style="display:flex;align-items:center;gap:18px;">
             <div class="bonus-char-box culture">官</div>
             <div class="bonus-info">
-              <h3>附录 2 · 任职、授官、升迁（01）</h3>
-              <p>精读「任、授、除、拜、征、擢、迁、拔、陟、封」10 个高频官职词，附 3D 闪卡与 10 题速测。</p>
+              <h3>附录 2 · 常见文化常识 10 大专题</h3>
+              <p>涵盖官职升迁贬谪、谦敬称谓、古代礼仪、年龄称谓、行政区划与借代共 87 条，附 3D 闪卡与速测。</p>
             </div>
           </div>
           <span class="word-start-link">进入 →</span>
@@ -229,26 +297,27 @@ function renderDashboard() {
 // 视图 2：实词精研工作台（Word Studio）
 // ============================================================================
 function renderTreeNode(node, isRoot = false) {
+  if (!node) return '';
   const hasChildren = node.children && node.children.length > 0;
   const isExpanded = ui.treeExpandAll || ui.expandedTreeNodes.has(node.id);
   return `
     <div>
-      ${node.relation ? `<span class="tree-relation-pill">↳ ${node.relation}</span>` : ''}
-      <div class="tree-node ${isRoot ? 'root-node' : ''}" data-toggle-node="${node.id}">
+      ${node.relation ? `<span class="tree-relation-pill">↳ ${escapeHtml(node.relation)}</span>` : ''}
+      <div class="tree-node ${isRoot ? 'root-node' : ''}" data-toggle-node="${escapeHtml(node.id || '')}">
         <div class="tree-node-top">
           <div class="tree-node-title">
-            <span class="seal-tag ${isRoot ? 'idiom' : 'neutral'}">${node.badge}</span>
-            <span class="seal-tag pos">${node.pos}</span>
+            <span class="seal-tag ${isRoot ? 'idiom' : 'neutral'}">${escapeHtml(node.badge || '引申')}</span>
+            ${node.pos ? `<span class="seal-tag pos">${escapeHtml(node.pos)}</span>` : ''}
           </div>
-          <span class="tree-node-example">例：${node.modernExample}</span>
+          ${node.modernExample ? `<span class="tree-node-example">例：${escapeHtml(node.modernExample)}</span>` : ''}
         </div>
-        <div class="tree-node-meaning">${node.meaning}</div>
+        <div class="tree-node-meaning">${escapeHtml(node.meaning || '')}</div>
       </div>
       ${
         hasChildren
           ? isExpanded
             ? `<div class="tree-children">${node.children.map((c) => renderTreeNode(c, false)).join('')}</div>`
-            : `<button class="tree-collapsed-hint" data-toggle-node="${node.id}">＋ 展开 ${node.children.length} 条引申脉络</button>`
+            : `<button class="tree-collapsed-hint" data-toggle-node="${escapeHtml(node.id || '')}">＋ 展开 ${node.children.length} 条引申脉络</button>`
           : ''
       }
     </div>
@@ -257,12 +326,16 @@ function renderTreeNode(node, isRoot = false) {
 
 function renderWordStepLearn(word) {
   const tree = word.etymology.tree;
-  const rootExpanded = ui.treeExpandAll || ui.expandedTreeNodes.has(tree.root.id);
+  const rootId = tree.root.id || `w${word.id}_root`;
+  const rootExpanded = ui.treeExpandAll || ui.expandedTreeNodes.has(rootId);
   const wordState = store.ensureWord(word.id);
+  const hasModern = word.modernPractice && word.modernPractice.length > 0;
+  const hasStory = word.storyPractice && word.storyPractice.segments && word.storyPractice.segments.length > 0;
+  const nextStep = hasModern ? 'modern' : hasStory ? 'story' : 'passage';
+  const nextLabel = hasModern ? '现代汉语助记' : hasStory ? '小故事大练兵' : '课外语段迁移练';
 
   return `
     <div class="learn-split">
-      <!-- 左栏：说文解字 + 古文字形 + 交互引申树 -->
       <section class="card etymology-card">
         <div class="etymology-hero">
           <div class="char-stamp">${word.char}</div>
@@ -272,15 +345,21 @@ function renderWordStepLearn(word) {
               <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">${renderWordPronounceBtns(word)}</span>
               <span class="seal-tag neutral">教材 ${word.freq} 次</span>
             </h2>
-            <p><strong>${word.etymology.type}</strong> · ${word.etymology.formula}</p>
-            <p>${word.etymology.originDesc}造字本义：<strong>${word.etymology.originalMeaning}</strong></p>
+            <p><strong>${escapeHtml(word.etymology.type || '')}</strong>${word.etymology.formula ? ` · ${escapeHtml(word.etymology.formula)}` : ''}</p>
+            <p>${escapeHtml(word.etymology.originDesc || '')}${word.etymology.originalMeaning ? ` 造字本义：<strong>${escapeHtml(word.etymology.originalMeaning)}</strong>` : ''}</p>
           </div>
         </div>
 
-        <div class="glyph-evolution-box">
-          <img src="${word.glyphImage}" alt="${word.char} 字形演变" />
-          <div class="glyph-caption">原书高清古文字形演变拓片（说文解字）</div>
-        </div>
+        ${
+          word.glyphImage
+            ? `
+          <div class="glyph-evolution-box">
+            <img src="${word.glyphImage}" alt="${word.char} 字形演变" loading="lazy" />
+            <div class="glyph-caption">原书高清古文字形演变拓片（说文解字）</div>
+          </div>
+        `
+            : ''
+        }
 
         <div class="tree-header">
           <h3>词义引申脉络图</h3>
@@ -290,25 +369,26 @@ function renderWordStepLearn(word) {
         </div>
 
         <div class="tree-root-wrap">
-          <div class="tree-node root-node" data-toggle-node="${tree.root.id}">
+          <div class="tree-node root-node" data-toggle-node="${escapeHtml(rootId)}">
             <div class="tree-node-top">
               <div class="tree-node-title">
-                <span class="seal-tag idiom">${tree.root.badge}</span>
-                <span class="seal-tag pos">${tree.root.pos}</span>
+                <span class="seal-tag idiom">${escapeHtml(tree.root.badge || '① 本义')}</span>
+                ${tree.root.pos ? `<span class="seal-tag pos">${escapeHtml(tree.root.pos)}</span>` : ''}
               </div>
-              <span class="tree-node-example">例：${tree.root.modernExample}</span>
+              ${tree.root.modernExample ? `<span class="tree-node-example">例：${escapeHtml(tree.root.modernExample)}</span>` : ''}
             </div>
-            <div class="tree-node-meaning">${tree.root.meaning}</div>
+            <div class="tree-node-meaning">${escapeHtml(tree.root.meaning || '')}</div>
           </div>
           ${
-            rootExpanded
-              ? `<div class="tree-children">${tree.branches.map((b) => renderTreeNode(b, false)).join('')}</div>`
-              : `<button class="tree-collapsed-hint" data-toggle-node="${tree.root.id}">＋ 点击从本义推演 ${tree.branches.length} 条引申分支</button>`
+            tree.branches && tree.branches.length
+              ? rootExpanded
+                ? `<div class="tree-children">${tree.branches.map((b) => renderTreeNode(b, false)).join('')}</div>`
+                : `<button class="tree-collapsed-hint" data-toggle-node="${escapeHtml(rootId)}">＋ 点击从本义推演 ${tree.branches.length} 条引申分支</button>`
+              : ''
           }
         </div>
       </section>
 
-      <!-- 右栏：中考常考义项归纳 -->
       <section class="card senses-card">
         <div class="senses-header">
           <h3>中考常考义项归纳</h3>
@@ -317,17 +397,17 @@ function renderWordStepLearn(word) {
           </button>
         </div>
 
-        ${word.senses
-          .map((group, gIdx) => {
-            return `
+        ${(word.senses || [])
+          .map(
+            (group, gIdx) => `
             <div class="sense-group">
               <div class="sense-group-head">
-                <span class="sense-num">${group.index}</span>
-                <span class="seal-tag pos">${group.pos}</span>
-                ${group.pinyin && word.pinyin.includes('；') ? `<span style="font-size:13px;color:var(--celadon);font-weight:600;">${group.pinyin}</span>` : ''}
+                <span class="sense-num">${escapeHtml(group.index || '')}</span>
+                ${group.pos ? `<span class="seal-tag pos">${escapeHtml(group.pos)}</span>` : ''}
+                ${group.pinyin && String(word.pinyin || '').includes('；') ? `<span style="font-size:13px;color:var(--celadon);font-weight:600;">${escapeHtml(group.pinyin)}</span>` : ''}
                 ${group.supplement ? `<span class="seal-tag neutral">重要义项补充</span>` : ''}
               </div>
-              ${group.items
+              ${(group.items || [])
                 .map((item, iIdx) => {
                   const maskKey = `${word.id}-${gIdx}-${iIdx}`;
                   const isMasked = ui.maskMode && !ui.revealedMasks.has(maskKey);
@@ -335,14 +415,14 @@ function renderWordStepLearn(word) {
                   <div class="sense-item-row">
                     <div class="sense-meaning-line">
                       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                        ${item.label ? `<span style="font-size:12px;color:var(--ink-tertiary);font-weight:600;">${item.label}</span>` : ''}
-                        <span class="sense-meaning-text ${isMasked ? 'masked' : ''}" data-reveal-mask="${maskKey}">${item.meaning}</span>
+                        ${item.label ? `<span style="font-size:12px;color:var(--ink-tertiary);font-weight:600;">${escapeHtml(item.label)}</span>` : ''}
+                        <span class="sense-meaning-text ${isMasked ? 'masked' : ''}" data-reveal-mask="${maskKey}">${escapeHtml(item.meaning || '')}</span>
                       </div>
                       <div style="display:flex;gap:5px;">
                         ${item.highFreq ? `<span class="seal-tag high-freq">高频</span>` : ''}
                       </div>
                     </div>
-                    ${item.examples
+                    ${(item.examples || [])
                       .map(
                         (ex, eIdx) => `
                       <div class="sense-example-line">
@@ -353,7 +433,7 @@ function renderWordStepLearn(word) {
                         <span class="sense-source">
                           ${ex.isRealExam ? '<span class="seal-tag real-exam" style="margin-right:4px;">真题</span>' : ''}
                           ${ex.isIdiom ? '<span class="seal-tag idiom" style="margin-right:4px;">成语</span>' : ''}
-                          ${ex.source}
+                          ${escapeHtml(ex.source || '')}
                         </span>
                       </div>
                     `
@@ -364,16 +444,16 @@ function renderWordStepLearn(word) {
                 })
                 .join('')}
             </div>
-          `;
-          })
+          `
+          )
           .join('')}
 
         <div style="margin-top:22px;display:flex;justify-content:space-between;align-items:center;">
           <span style="font-size:12.5px;color:var(--ink-tertiary);">
             ${wordState.learned ? '✓ 已完成本词义项精读' : '读完引申脉络与高频义项后进入演练'}
           </span>
-          <button class="btn btn-primary" id="btn-complete-learn">
-            ${wordState.learned ? '进入下一步：现代汉语助记 →' : '我已理解，开始助记演练 →'}
+          <button class="btn btn-primary" id="btn-complete-learn" data-next-step="${nextStep}">
+            ${wordState.learned ? `进入下一步：${nextLabel} →` : `我已理解，进入${nextLabel} →`}
           </button>
         </div>
       </section>
@@ -384,6 +464,7 @@ function renderWordStepLearn(word) {
 function renderWordStepModern(word) {
   const wState = store.ensureWord(word.id);
   const checked = wState.modernChecked;
+  const hasStory = word.storyPractice && word.storyPractice.segments && word.storyPractice.segments.length > 0;
 
   return `
     <section class="card practice-card-lg">
@@ -396,7 +477,7 @@ function renderWordStepModern(word) {
         ${checked ? `<button class="btn btn-secondary btn-sm" id="btn-retry-modern">重新作答</button>` : ''}
       </div>
 
-      ${word.modernPractice
+      ${(word.modernPractice || [])
         .map((item, idx) => {
           const val = wState.modernAnswers[item.id] || '';
           const isCorrect = checked ? checkFillAnswer(val, item.accept) : null;
@@ -410,16 +491,16 @@ function renderWordStepModern(word) {
               <input
                 type="text"
                 class="clean-input modern-input"
-                data-modern-id="${item.id}"
+                data-modern-id="${escapeHtml(item.id)}"
                 placeholder="输入加点字词义…"
                 value="${escapeHtml(val)}"
                 ${checked ? 'disabled' : ''}
               />
               ${
                 checked && !isCorrect
-                  ? `<div style="font-size:12.5px;color:var(--cinnabar);margin-top:6px;">参考答案：<strong>${item.answer}</strong></div>`
+                  ? `<div style="font-size:12.5px;color:var(--cinnabar);margin-top:6px;">参考答案：<strong>${escapeHtml(item.answer)}</strong></div>`
                   : checked && isCorrect
-                  ? `<div style="font-size:12.5px;color:var(--celadon);margin-top:6px;">✓ 正确（参考：${item.answer}）</div>`
+                  ? `<div style="font-size:12.5px;color:var(--celadon);margin-top:6px;">✓ 正确（参考：${escapeHtml(item.answer)}）</div>`
                   : ''
               }
             </div>
@@ -443,8 +524,8 @@ function renderWordStepModern(word) {
           ${
             !checked
               ? `<button class="btn btn-primary" id="btn-check-modern">提交核对</button>`
-              : `<button class="btn btn-primary" data-switch-step="${word.storyPractice ? 'story' : 'passage'}">
-                  下一步：${word.storyPractice ? '小故事大练兵' : '课外语段迁移练'} →
+              : `<button class="btn btn-primary" data-switch-step="${hasStory ? 'story' : 'passage'}">
+                  下一步：${hasStory ? '小故事大练兵' : '课外语段迁移练'} →
                 </button>`
           }
         </div>
@@ -455,12 +536,10 @@ function renderWordStepModern(word) {
 
 function renderWordStepStory(word) {
   const sp = word.storyPractice;
-  if (!sp) return '';
+  if (!sp || !sp.segments) return '';
   const wState = store.ensureWord(word.id);
   const blanks = wState.storyBlanks || {};
   const checked = wState.storyChecked;
-
-  // 统计哪些词库选项已被使用
   const usedValues = Object.values(blanks);
 
   const storyHtml = sp.segments
@@ -473,22 +552,24 @@ function renderWordStepStory(word) {
       if (!checked && ui.activeStoryBlank === seg.blank) cls += ' active';
       if (val) cls += ' filled';
       if (checked) {
-        cls += checkFillAnswer(val, seg.accept) ? ' correct' : ' wrong';
+        cls += checkFillAnswer(val, seg.accept || [seg.answer]) ? ' correct' : ' wrong';
       }
       return `<button type="button" class="${cls}" data-story-slot="${seg.blank}">${val ? escapeHtml(val) : `第 ${seg.blank + 1} 空`}</button>`;
     })
     .join('');
 
+  const speakStoryText = sp.segments.map((s) => (typeof s === 'string' ? s : '')).join('').replace(/[（）()]/g, '');
+
   return `
     <section class="card practice-card-lg">
-      <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:18px;gap:12px;">
         <div>
           <span class="seal-tag idiom" style="margin-bottom:8px;">STEP 3 · 语境串联</span>
           <h2 style="font-family:var(--font-serif);font-size:22px;">小故事大练兵</h2>
-          <p style="font-size:13.5px;color:var(--ink-secondary);margin-top:4px;">一段微文言串起「${word.char}」的所有核心义项。点击故事中的空位，再点击下方义项胶囊即可填入。</p>
+          <p style="font-size:13.5px;color:var(--ink-secondary);margin-top:4px;">一段微文言串起「${word.char}」的核心义项。点击故事中的空位，再点击下方义项胶囊即可填入。</p>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
-          <button type="button" class="speak-btn" data-speak="${escapeHtml(sp.segments.map((s) => (typeof s === 'string' ? s : '')).join('').replace(/（/g, '').replace(/）/g, ''))}" data-speak-rate="0.85" data-speak-key="story-${word.id}">${ICONS.volume}<span>朗读故事</span></button>
+          <button type="button" class="speak-btn" data-speak="${escapeHtml(speakStoryText)}" data-speak-rate="0.85" data-speak-key="story-${word.id}">${ICONS.volume}<span>朗读故事</span></button>
           ${checked ? `<button class="btn btn-secondary btn-sm" id="btn-retry-story">重新演练</button>` : ''}
         </div>
       </div>
@@ -498,7 +579,7 @@ function renderWordStepStory(word) {
         ${
           sp.notes && sp.notes.length
             ? `<div style="margin-top:14px;font-family:var(--font-sans);font-size:13px;color:var(--ink-secondary);">
-                ${sp.notes.map((n) => `<span><strong style="color:var(--celadon);">${n.mark}${n.term}</strong>：${n.desc}</span>`).join(' &nbsp; ')}
+                ${sp.notes.map((n) => `<span><strong style="color:var(--celadon);">${escapeHtml(n.mark)}${escapeHtml(n.term)}</strong>：${escapeHtml(n.desc)}</span>`).join(' &nbsp; ')}
               </div>`
             : ''
         }
@@ -509,7 +590,7 @@ function renderWordStepStory(word) {
           ? `
         <div style="margin-bottom:10px;font-size:12.5px;color:var(--ink-tertiary);font-weight:600;">义项词库（点击填入当前高亮空位，点击已填空位可清空）：</div>
         <div class="word-bank">
-          ${sp.wordBank
+          ${(sp.wordBank || [])
             .map((chip) => {
               const isUsed = usedValues.includes(chip);
               return `<button type="button" class="bank-chip ${isUsed ? 'used' : ''}" data-story-chip="${escapeHtml(chip)}">${escapeHtml(chip)}</button>`;
@@ -521,9 +602,9 @@ function renderWordStepStory(word) {
         <div class="translation-reveal-box">
           <h4>标准答案与故事白话译文</h4>
           <p style="margin-bottom:10px;font-size:13.5px;color:var(--celadon-deep);">
-            <strong>依次应填：</strong>${sp.segments.filter((s) => typeof s !== 'string').map((s, i) => `(${i + 1}) ${s.answer}`).join(' ； ')}
+            <strong>依次应填：</strong>${sp.segments.filter((s) => typeof s !== 'string').map((s, i) => `(${i + 1}) ${escapeHtml(s.answer)}`).join(' ； ')}
           </p>
-          <p>${sp.translation}</p>
+          <p>${escapeHtml(sp.translation || '')}</p>
         </div>
       `
       }
@@ -541,27 +622,32 @@ function renderWordStepStory(word) {
 }
 
 function renderWordStepPassage(word) {
-  const passages = word.passages;
+  const passages = word.passages || [];
+  if (!passages.length) {
+    return `<section class="card practice-card-lg" style="text-align:center;">本词暂无课外语段迁移练。</section>`;
+  }
   if (ui.activePassageIdx >= passages.length) ui.activePassageIdx = 0;
   const p = passages[ui.activePassageIdx];
   const wState = store.ensureWord(word.id);
 
-  // 判断当前语段所有题是否都已作答
-  const allAnswered = p.questions.every((q) => Boolean(wState.passageAnswers[q.id]));
+  const allAnswered = (p.questions || []).every((q) => Boolean(wState.passageAnswers[q.id]));
   const activeNote =
     ui.activeNoteKey && ui.activeNoteKey.startsWith(p.id + '-')
-      ? p.notes[Number(ui.activeNoteKey.split('-').pop())]
+      ? (p.notes || [])[Number(ui.activeNoteKey.split('-').pop())]
       : null;
+
+  const nextWord = WORDS_DATA.find((w) => w.id === word.id + 1);
+  const hasStory = word.storyPractice && word.storyPractice.segments && word.storyPractice.segments.length > 0;
 
   return `
     <div>
       <div class="passage-tabs">
         ${passages
           .map((item, idx) => {
-            const done = item.questions.every((q) => Boolean(wState.passageAnswers[q.id]));
+            const done = (item.questions || []).every((q) => Boolean(wState.passageAnswers[q.id]));
             return `
             <button class="passage-tab-btn ${idx === ui.activePassageIdx ? 'active' : ''}" data-passage-idx="${idx}">
-              <span>语段 ${idx + 1} · ${item.category}</span>
+              <span>语段 ${idx + 1} · ${escapeHtml(item.category || '课外文言')}</span>
               ${done ? '<span>✓</span>' : ''}
             </button>
           `;
@@ -570,25 +656,24 @@ function renderWordStepPassage(word) {
       </div>
 
       <div class="passage-split">
-        <!-- 左栏：古籍书页风格课外语段 -->
         <section class="card passage-book-card">
           <div class="passage-meta-bar">
             <div style="display:flex;align-items:center;gap:10px;">
-              <span class="seal-tag idiom">${p.category}</span>
-              <span style="font-size:12.5px;color:var(--ink-tertiary);">${p.source}</span>
+              <span class="seal-tag idiom">${escapeHtml(p.category || '课外语段')}</span>
+              <span style="font-size:12.5px;color:var(--ink-tertiary);">${escapeHtml(p.source || '')}</span>
             </div>
             <button type="button" class="speak-btn" data-speak="${escapeHtml(p.text)}" data-speak-rate="0.85" data-speak-key="passage-${p.id}">${ICONS.volume}<span>朗读语段</span></button>
           </div>
 
           <div class="passage-body">
-            ${renderClassical(p.text, p.notes)}
+            ${renderClassical(p.text, p.notes || [])}
           </div>
 
           ${
             activeNote
               ? `
             <div style="margin-top:16px;padding:11px 14px;border-radius:10px;background:var(--celadon-soft);border:1px solid var(--celadon-border);font-size:13.5px;display:flex;justify-content:space-between;align-items:center;">
-              <span><strong style="color:var(--celadon);">${activeNote.mark} ${activeNote.term}</strong>：${activeNote.desc}</span>
+              <span><strong style="color:var(--celadon);">${escapeHtml(activeNote.mark)} ${escapeHtml(activeNote.term)}</strong>：${escapeHtml(activeNote.desc)}</span>
               <button type="button" id="close-note-bubble" style="font-size:12px;color:var(--ink-tertiary);">收起</button>
             </div>
           `
@@ -596,10 +681,10 @@ function renderWordStepPassage(word) {
           }
 
           ${
-            p.notes.length > 0
+            p.notes && p.notes.length > 0
               ? `
             <div class="passage-notes-box">
-              ${p.notes.map((n) => `<span class="note-item-inline"><strong>${n.mark} ${n.term}</strong>${n.desc}</span>`).join('')}
+              ${p.notes.map((n) => `<span class="note-item-inline"><strong>${escapeHtml(n.mark)} ${escapeHtml(n.term)}</strong>${escapeHtml(n.desc)}</span>`).join('')}
             </div>
           `
               : ''
@@ -610,7 +695,7 @@ function renderWordStepPassage(word) {
               ? `
             <div class="translation-reveal-box">
               <h4>参考译文对照（关键词高亮）</h4>
-              <p>${renderTranslation(p.translation)}</p>
+              <p>${renderTranslation(p.translation || '（本语段为简短句，结合解析理解即可）')}</p>
             </div>
           `
               : `
@@ -621,18 +706,17 @@ function renderWordStepPassage(word) {
           }
         </section>
 
-        <!-- 右栏：渐进式脚手架试题卡 -->
         <div>
-          ${p.questions
+          ${(p.questions || [])
             .map((q) => {
               const saved = wState.passageAnswers[q.id];
               const hintOpen = ui.openedHints.has(q.id);
               return `
               <section class="card question-card">
-                <div class="question-prompt">${renderClassical(q.prompt)}</div>
+                <div class="question-prompt">${renderClassical(q.prompt || '')}</div>
 
                 ${
-                  q.type === 'choice'
+                  q.type === 'choice' && q.options && q.options.length
                     ? `
                   <div class="choice-list">
                     ${q.options
@@ -643,8 +727,8 @@ function renderWordStepPassage(word) {
                           else if (opt.key === saved.value && !saved.correct) cls += ' wrong';
                         }
                         return `
-                        <button type="button" class="${cls}" data-choice-q="${q.id}" data-choice-val="${opt.key}" ${saved ? 'disabled' : ''}>
-                          <span class="choice-key">${opt.key}</span>
+                        <button type="button" class="${cls}" data-choice-q="${escapeHtml(q.id)}" data-choice-val="${escapeHtml(opt.key)}" ${saved ? 'disabled' : ''}>
+                          <span class="choice-key">${escapeHtml(opt.key)}</span>
                           <span class="classical-text">${renderClassical(opt.text)}</span>
                         </button>
                       `;
@@ -657,39 +741,45 @@ function renderWordStepPassage(word) {
                     <input
                       type="text"
                       class="clean-input passage-fill-input"
-                      data-fill-q="${q.id}"
+                      data-fill-q="${escapeHtml(q.id)}"
                       placeholder="输入你推断出的词义…"
                       value="${saved ? escapeHtml(saved.value) : ''}"
                       ${saved ? 'disabled' : ''}
                     />
                     ${
                       !saved
-                        ? `<button type="button" class="btn btn-primary" data-submit-fill="${q.id}">提交</button>`
+                        ? `<button type="button" class="btn btn-primary" data-submit-fill="${escapeHtml(q.id)}">提交</button>`
                         : ''
                     }
                   </div>
                 `
                 }
 
-                <div class="hint-scaffold">
-                  <button type="button" class="hint-trigger-btn" data-toggle-hint="${q.id}">
-                    ${ICONS.bulb}<span>${hintOpen ? '收起方法点拨' : `卡壳了？查看「${q.methodTag}」提示`}</span>
-                  </button>
-                  ${
-                    hintOpen
-                      ? `<div class="hint-box"><strong style="color:var(--ochre);">${q.methodTag}：</strong>${q.hint}</div>`
-                      : ''
-                  }
-                </div>
+                ${
+                  q.hint
+                    ? `
+                  <div class="hint-scaffold">
+                    <button type="button" class="hint-trigger-btn" data-toggle-hint="${escapeHtml(q.id)}">
+                      ${ICONS.bulb}<span>${hintOpen ? '收起方法点拨' : `卡壳了？查看「${escapeHtml(q.methodTag || '方法点拨')}」提示`}</span>
+                    </button>
+                    ${
+                      hintOpen
+                        ? `<div class="hint-box"><strong style="color:var(--ochre);">${escapeHtml(q.methodTag || '推断提示')}：</strong>${escapeHtml(q.hint)}</div>`
+                        : ''
+                    }
+                  </div>
+                `
+                    : ''
+                }
 
                 ${
                   saved
                     ? `
                   <div class="feedback-banner ${saved.correct ? 'correct' : 'wrong'}">
                     <div style="font-weight:700;margin-bottom:4px;">
-                      ${saved.correct ? '✓ 推断准确！' : `✗ 参考答案：${q.answer}（已收录至错题札记）`}
+                      ${saved.correct ? '✓ 推断准确！' : `✗ 参考答案：${escapeHtml(q.answer)}（已收录至错题札记）`}
                     </div>
-                    <div><strong>解析：</strong>${q.analysis}</div>
+                    ${q.analysis ? `<div><strong>解析：</strong>${escapeHtml(q.analysis)}</div>` : ''}
                   </div>
                 `
                     : ''
@@ -700,13 +790,13 @@ function renderWordStepPassage(word) {
             .join('')}
 
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
-            <button class="btn btn-ghost" data-switch-step="${word.storyPractice ? 'story' : 'modern'}">← 上一步</button>
+            <button class="btn btn-ghost" data-switch-step="${hasStory ? 'story' : 'modern'}">← 上一步</button>
             ${
               ui.activePassageIdx < passages.length - 1
                 ? `<button class="btn btn-primary" data-passage-idx="${ui.activePassageIdx + 1}">下一篇课外语段 →</button>`
-                : word.id < 3
-                ? `<button class="btn btn-primary" data-open-word="${word.id + 1}">完成本词！进入「0${word.id + 1} ${WORDS_DATA[word.id].char}」→</button>`
-                : `<button class="btn btn-primary" data-nav="zhi">Day 1 三词通关！前往虚词「之」→</button>`
+                : nextWord
+                ? `<button class="btn btn-primary" data-open-word="${nextWord.id}">完成本词！进入「${nextWord.code} ${nextWord.char}」→</button>`
+                : `<button class="btn btn-primary" data-nav="zhi">120 实词全通关！前往虚词实验室 →</button>`
             }
           </div>
         </div>
@@ -718,20 +808,22 @@ function renderWordStepPassage(word) {
 function renderWordStudio() {
   const word = getActiveWord();
   const wState = store.ensureWord(word.id);
-  const allPassagesDone = word.passages
-    .flatMap((p) => p.questions)
+  const dayWords = getWordsForDay(word.day);
+  const hasModern = word.modernPractice && word.modernPractice.length > 0;
+  const hasStory = word.storyPractice && word.storyPractice.segments && word.storyPractice.segments.length > 0;
+  const allPassagesDone = (word.passages || [])
+    .flatMap((p) => p.questions || [])
     .every((q) => Boolean(wState.passageAnswers[q.id]));
 
-  const steps = [
-    { id: 'learn', label: '① 说文与义项', done: wState.learned },
-    { id: 'modern', label: '② 现代助记', done: wState.modernChecked },
-    ...(word.storyPractice ? [{ id: 'story', label: '③ 小故事练兵', done: wState.storyChecked }] : []),
-    { id: 'passage', label: `${word.storyPractice ? '④' : '③'} 课外迁移练`, done: allPassagesDone },
-  ];
+  const steps = [{ id: 'learn', label: '① 说文与义项', done: wState.learned }];
+  let stepNo = 2;
+  const circled = ['', '①', '②', '③', '④'];
+  if (hasModern) steps.push({ id: 'modern', label: `${circled[stepNo++]} 现代助记`, done: wState.modernChecked });
+  if (hasStory) steps.push({ id: 'story', label: `${circled[stepNo++]} 小故事练兵`, done: wState.storyChecked });
+  steps.push({ id: 'passage', label: `${circled[stepNo++]} 课外迁移练`, done: allPassagesDone });
 
-  // 如果当前词没有 storyPractice 但停留在 story，自动切回 passage
-  if (ui.activeStep === 'story' && !word.storyPractice) {
-    ui.activeStep = 'passage';
+  if (!steps.some((s) => s.id === ui.activeStep)) {
+    ui.activeStep = 'learn';
   }
 
   let bodyHtml = '';
@@ -744,13 +836,18 @@ function renderWordStudio() {
     <div class="page-container">
       <div class="studio-topbar">
         <div class="studio-word-switcher">
-          ${WORDS_DATA.map(
-            (w) => `
+          <button class="word-pill-btn" data-open-word="${Math.max(1, word.id - 1)}" ${word.id <= 1 ? 'disabled style="opacity:0.35;cursor:default;"' : ''} title="上一个实词">‹</button>
+          <span style="font-size:12px;color:var(--ink-tertiary);font-weight:600;padding:0 4px;">Day ${word.day}</span>
+          ${dayWords
+            .map(
+              (w) => `
             <button class="word-pill-btn ${w.id === word.id ? 'active' : ''}" data-open-word="${w.id}">
               ${w.code} ${w.char}
             </button>
           `
-          ).join('')}
+            )
+            .join('')}
+          <button class="word-pill-btn" data-open-word="${Math.min(120, word.id + 1)}" ${word.id >= 120 ? 'disabled style="opacity:0.35;cursor:default;"' : ''} title="下一个实词">›</button>
         </div>
 
         <div class="studio-steps">
@@ -773,27 +870,50 @@ function renderWordStudio() {
 }
 
 // ============================================================================
-// 视图 3：120 实词点亮墙
+// 视图 3：120 实词点亮墙（全量解锁 + 搜索）
 // ============================================================================
 function renderCatalogWall() {
-  const list = [...FULL_CATALOG];
+  let list = [...FULL_CATALOG];
+  const q = ui.wallQuery.trim().toLowerCase();
+  if (q) {
+    list = list.filter(
+      (item) =>
+        item.char.includes(q) ||
+        item.letter.toLowerCase() === q ||
+        String(item.id) === q ||
+        `day${item.day}` === q.replace(/\s+/g, '')
+    );
+  }
   if (ui.wallSort === 'freq') {
     list.sort((a, b) => b.freq - a.freq);
   } else if (ui.wallSort === 'letter') {
     list.sort((a, b) => a.letter.localeCompare(b.letter) || a.id - b.id);
   }
 
+  const globalSum = store.getGlobalSummary(WORDS_DATA);
+
   return `
     <div class="page-container">
       <div class="wall-controls">
         <div>
           <h2 style="font-family:var(--font-serif);font-size:24px;">中考常考 120 实词点亮墙</h2>
-          <p style="font-size:13.5px;color:var(--ink-secondary);margin-top:4px;">严格对照万唯 2023 版 40 天目录。当前已开放 Day 1（安、白、被）精研，其余 117 词可一键批量导入。</p>
+          <p style="font-size:13.5px;color:var(--ink-secondary);margin-top:4px;">
+            已完整解锁全部 40 天 120 个实词（已精通 <strong>${globalSum.mastered}</strong> 词，进行中 <strong>${globalSum.inProgress}</strong> 词）。点击任意一格直接精研。
+          </p>
         </div>
-        <div class="studio-steps">
-          <button class="studio-step-tab ${ui.wallSort === 'day' ? 'active' : ''}" data-wall-sort="day">40 天序</button>
-          <button class="studio-step-tab ${ui.wallSort === 'freq' ? 'active' : ''}" data-wall-sort="freq">教材高频优先</button>
-          <button class="studio-step-tab ${ui.wallSort === 'letter' ? 'active' : ''}" data-wall-sort="letter">拼音 A–Z</button>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <input
+            type="text"
+            id="wall-search-input"
+            class="wall-search-input"
+            placeholder="搜汉字 / 字母 / 序号…"
+            value="${escapeHtml(ui.wallQuery)}"
+          />
+          <div class="studio-steps">
+            <button class="studio-step-tab ${ui.wallSort === 'day' ? 'active' : ''}" data-wall-sort="day">40 天序</button>
+            <button class="studio-step-tab ${ui.wallSort === 'freq' ? 'active' : ''}" data-wall-sort="freq">教材高频优先</button>
+            <button class="studio-step-tab ${ui.wallSort === 'letter' ? 'active' : ''}" data-wall-sort="letter">拼音 A–Z</button>
+          </div>
         </div>
       </div>
 
@@ -801,14 +921,19 @@ function renderCatalogWall() {
         ${list
           .map((item) => {
             const wordObj = WORDS_DATA.find((w) => w.id === item.id);
-            const comp = wordObj ? store.getWordCompletion(wordObj) : null;
-            const isMastered = comp && comp.pct === 100;
-            const cls = item.ready ? (isMastered ? 'wall-tile ready mastered' : 'wall-tile ready') : 'wall-tile locked';
+            const comp = wordObj ? store.getWordCompletion(wordObj) : { pct: 0 };
+            const isMastered = comp.pct === 100;
+            const isProg = comp.pct > 0 && comp.pct < 100;
+            const cls = isMastered
+              ? 'wall-tile ready mastered'
+              : isProg
+              ? 'wall-tile ready in-progress'
+              : 'wall-tile ready';
             return `
-            <button type="button" class="${cls}" ${item.ready ? `data-open-word="${item.id}"` : 'data-locked-word="1"'} title="Day ${item.day} · 教材出现 ${item.freq} 次">
+            <button type="button" class="${cls}" data-open-word="${item.id}" title="Day ${item.day} · 教材出现 ${item.freq} 次">
               <span class="wall-tile-id">${String(item.id).padStart(2, '0')}</span>
               <span class="wall-tile-char">${item.char}</span>
-              <span class="wall-tile-freq">${item.ready ? (isMastered ? '已精通' : `Day ${item.day} · ${item.freq}次`) : `${item.freq}次`}</span>
+              <span class="wall-tile-freq">${isMastered ? '已精通' : isProg ? `${comp.pct}%` : `D${item.day} · ${item.freq}次`}</span>
             </button>
           `;
           })
@@ -819,45 +944,67 @@ function renderCatalogWall() {
 }
 
 // ============================================================================
-// 视图 4：虚词归类实验室（01 之）
+// 视图 4：虚词归类实验室（12 个虚词全量切换）
 // ============================================================================
 function renderZhiLab() {
-  const z = FUNCTION_WORD_ZHI;
-  const assigns = store.state.zhiAssignments;
-  const checked = store.state.zhiChecked;
+  const z = getActiveFw();
+  const fwState = store.ensureFw(z.code);
+  const assigns = fwState.assignments || {};
+  const checked = fwState.checked;
 
+  const sentences = z.sentences || [];
   const filteredSentences =
-    ui.zhiGradeFilter === 'all' ? z.sentences : z.sentences.filter((s) => s.grade === ui.zhiGradeFilter);
+    ui.zhiGradeFilter === 'all' ? sentences : sentences.filter((s) => s.grade === ui.zhiGradeFilter);
 
   const totalAssigned = Object.keys(assigns).length;
   let correctCount = 0;
   if (checked) {
-    z.sentences.forEach((s) => {
+    sentences.forEach((s) => {
       if (assigns[s.id] === s.bucketId) correctCount++;
     });
   }
 
   return `
     <div class="page-container">
+      <!-- 12 虚词切换条 -->
+      <div class="topic-strip">
+        ${FUNCTION_WORDS.map((fw) => {
+          const st = store.ensureFw(fw.code);
+          const doneN = Object.keys(st.assignments || {}).length;
+          const totalN = (fw.sentences || []).length;
+          return `
+            <button type="button" class="topic-pill ${fw.code === z.code ? 'active' : ''}" data-select-fw="${fw.code}">
+              <span style="font-family:var(--font-serif);font-size:15px;">${fw.code} ${fw.char}</span>
+              <span style="font-size:11px;opacity:0.72;">${doneN}/${totalN}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
       <section class="card zhi-header-card">
         <div>
           <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
-            <span class="seal-tag idiom">附录 1 · 虚词 01</span>
-            <h2 style="font-family:var(--font-serif);font-size:24px;">之 <span style="font-size:15px;color:var(--celadon);font-family:var(--font-sans);">${z.pinyin}</span></h2>
+            <span class="seal-tag idiom">附录 1 · 虚词 ${z.code}</span>
+            <h2 style="font-family:var(--font-serif);font-size:24px;">${z.char}</h2>
+            <button type="button" class="speak-btn" data-speak="${escapeHtml(z.char)}" data-speak-rate="0.8" data-speak-key="fw-char-${z.code}">${ICONS.volume}<span>${escapeHtml(z.pinyin || '')}</span></button>
           </div>
-          <p style="font-size:13.5px;color:var(--ink-secondary);line-height:1.65;margin-bottom:12px;">${z.tip}</p>
-          <div style="padding:11px 14px;border-radius:10px;background:var(--ochre-soft);border:1px solid var(--ochre-border);font-size:13.5px;color:var(--ink-primary);">
-            <strong>速记口诀：</strong>${z.mnemonic}
-          </div>
+          <p style="font-size:13.5px;color:var(--ink-secondary);line-height:1.65;margin-bottom:12px;">${escapeHtml(z.tip || '')}</p>
+          ${
+            z.mnemonic
+              ? `<div style="padding:11px 14px;border-radius:10px;background:var(--ochre-soft);border:1px solid var(--ochre-border);font-size:13.5px;color:var(--ink-primary);">
+                  <strong>速记口诀：</strong>${escapeHtml(z.mnemonic)}
+                </div>`
+              : ''
+          }
         </div>
         <div style="background:#FAF7F0;padding:16px 18px;border-radius:14px;border:1px solid var(--border-hairline);">
-          <div style="font-size:12px;font-weight:700;color:var(--celadon);margin-bottom:8px;">《爱莲说》典范例句</div>
-          ${z.classicExamples
+          <div style="font-size:12px;font-weight:700;color:var(--celadon);margin-bottom:8px;">教材典范例句</div>
+          ${(z.classicExamples || [])
             .map(
               (ex) => `
             <div style="margin-bottom:8px;font-size:13.5px;">
               <div class="classical-text" style="font-weight:600;">${renderClassical(ex.text)}</div>
-              <div style="font-size:12px;color:var(--ink-tertiary);">→ ${ex.usage}</div>
+              <div style="font-size:12px;color:var(--ink-tertiary);">→ ${escapeHtml(ex.usage)}</div>
             </div>
           `
             )
@@ -871,7 +1018,7 @@ function renderZhiLab() {
             .map(
               (g) => `
             <button class="studio-step-tab ${ui.zhiGradeFilter === g ? 'active' : ''}" data-zhi-grade="${g}">
-              ${g === 'all' ? '全部 20 句' : g}
+              ${g === 'all' ? `全部 ${sentences.length} 句` : g}
             </button>
           `
             )
@@ -881,8 +1028,8 @@ function renderZhiLab() {
         <div style="display:flex;align-items:center;gap:10px;">
           ${
             checked
-              ? `<span class="seal-tag idiom" style="padding:6px 12px;font-size:13px;">归类得分：${correctCount} / 20</span>`
-              : `<span style="font-size:13px;color:var(--ink-tertiary);">已归类 ${totalAssigned} / 20 句（点击左侧句子，再点击右侧桶，或直接拖拽）</span>`
+              ? `<span class="seal-tag idiom" style="padding:6px 12px;font-size:13px;">归类得分：${correctCount} / ${sentences.length}</span>`
+              : `<span style="font-size:13px;color:var(--ink-tertiary);">已归类 ${totalAssigned} / ${sentences.length} 句（点击句子再点右侧桶，或直接拖拽）</span>`
           }
           <button class="btn btn-secondary btn-sm" id="btn-reset-zhi">清空重置</button>
           <button class="btn btn-primary btn-sm" id="btn-check-zhi">${checked ? '重新核对' : '一键核对归类'}</button>
@@ -890,7 +1037,6 @@ function renderZhiLab() {
       </div>
 
       <div class="zhi-lab-grid">
-        <!-- 左栏：20 句教材原句池 -->
         <section class="card sentence-pool-card">
           <div style="font-family:var(--font-serif);font-size:16px;font-weight:700;">教材原句池</div>
           <div class="sentence-chip-list">
@@ -906,10 +1052,10 @@ function renderZhiLab() {
                   data-zhi-sentence="${s.id}"
                 >
                   <span class="classical-text" style="font-size:15px;display:inline-flex;align-items:center;gap:5px;">
-                    <span class="speak-btn-inline" data-speak="${escapeHtml(s.text)}" data-speak-rate="0.86" data-speak-key="zhi-s-${s.id}" title="朗读此句">${ICONS.volume}</span>
-                    <strong style="color:var(--celadon);">${s.num}</strong>${renderClassical(s.text)}
+                    <span class="speak-btn-inline" data-speak="${escapeHtml(s.text)}" data-speak-rate="0.86" data-speak-key="fw-${z.code}-s-${s.id}" title="朗读此句">${ICONS.volume}</span>
+                    <strong style="color:var(--celadon);">${escapeHtml(s.num)}</strong>${renderClassical(s.text)}
                   </span>
-                  <span style="font-size:11.5px;color:var(--ink-tertiary);white-space:nowrap;">${s.source}</span>
+                  <span style="font-size:11.5px;color:var(--ink-tertiary);white-space:nowrap;">${escapeHtml(s.source || '')}</span>
                 </button>
               `;
               })
@@ -917,15 +1063,14 @@ function renderZhiLab() {
           </div>
         </section>
 
-        <!-- 右栏：8 个用法归类桶 -->
         <section class="bucket-grid">
-          ${z.buckets
+          ${(z.buckets || [])
             .map((b) => {
-              const itemsInBucket = z.sentences.filter((s) => assigns[s.id] === b.id);
+              const itemsInBucket = sentences.filter((s) => assigns[s.id] === b.id);
               return `
               <div class="bucket-card" data-zhi-bucket="${b.id}">
-                <div class="bucket-title">${b.id}. ${b.title}</div>
-                <div class="bucket-desc">${b.desc}</div>
+                <div class="bucket-title">${b.id}. ${escapeHtml(b.title)}</div>
+                <div class="bucket-desc">${escapeHtml(b.desc)}</div>
                 <div class="bucket-items">
                   ${
                     itemsInBucket.length === 0
@@ -934,7 +1079,7 @@ function renderZhiLab() {
                           .map((s) => {
                             let pCls = 'bucket-pill';
                             if (checked) pCls += s.bucketId === b.id ? ' correct' : ' wrong';
-                            return `<span class="${pCls}" data-remove-zhi="${s.id}" title="点击移出">${s.num} ${s.text.replace(/\[|\]/g, '')} ×</span>`;
+                            return `<span class="${pCls}" data-remove-zhi="${s.id}" title="点击移出">${escapeHtml(s.num)} ${escapeHtml(s.text.replace(/\[|\]/g, ''))} ×</span>`;
                           })
                           .join('')
                   }
@@ -950,13 +1095,15 @@ function renderZhiLab() {
 }
 
 // ============================================================================
-// 视图 5：文化常识馆（01 任职、授官、升迁）
+// 视图 5：文化常识馆（10 大专题全量切换）
 // ============================================================================
 function startCultureQuiz() {
-  // 生成 10 题速测
-  ui.quizList = CULTURE_TOPIC_01.items.map((item) => {
-    const ex = item.examples[0];
-    const distractors = CULTURE_TOPIC_01.items
+  const topic = getActiveCulture();
+  const items = topic.items || [];
+  ui.quizList = items.map((item) => {
+    const ex = item.examples && item.examples.length ? item.examples[0] : null;
+    const pool = items.length >= 4 ? items : CULTURE_TOPICS.flatMap((t) => t.items || []);
+    const distractors = pool
       .filter((other) => other.id !== item.id)
       .sort(() => Math.random() - 0.5)
       .slice(0, 3);
@@ -970,31 +1117,41 @@ function startCultureQuiz() {
 }
 
 function renderCultureView() {
-  const topic = CULTURE_TOPIC_01;
+  const topic = getActiveCulture();
   const mastered = store.state.cultureMastered;
+  const items = topic.items || [];
 
   let contentHtml = '';
   if (ui.cultureMode === 'cards') {
     contentHtml = `
       <div class="culture-cards-grid">
-        ${topic.items
+        ${items
           .map((item) => {
             const isFlipped = ui.flippedCards.has(item.id);
             const isMastered = Boolean(mastered[item.id]);
+            const firstEx = item.examples && item.examples.length ? item.examples[0] : null;
             return `
-            <div class="flip-card ${isFlipped ? 'flipped' : ''}" data-flip-culture="${item.id}">
+            <div class="flip-card ${isFlipped ? 'flipped' : ''}" data-flip-culture="${escapeHtml(item.id)}">
               <div class="flip-card-inner">
                 <div class="flip-face flip-front">
                   <div class="flip-front-top">
-                    <div style="display:flex;align-items:center;gap:10px;">
-                      <span class="flip-term">${item.term}</span>
-                      <button type="button" class="speak-btn" data-speak="${escapeHtml(item.term)}" data-speak-rate="0.8" data-speak-key="cul-${item.id}" title="听读音">${ICONS.volume}<span>${item.pinyin}</span></button>
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                      <span class="flip-term" style="${item.term.length > 2 ? 'font-size:26px;' : ''}">${escapeHtml(item.term)}</span>
+                      ${
+                        item.pinyin
+                          ? `<button type="button" class="speak-btn" data-speak="${escapeHtml(item.term)}" data-speak-rate="0.8" data-speak-key="cul-${escapeHtml(item.id)}" title="听读音">${ICONS.volume}<span>${escapeHtml(item.pinyin)}</span></button>`
+                          : ''
+                      }
                     </div>
-                    <span class="seal-tag ${item.tag.includes('易错') ? 'high-freq' : 'real-exam'}">${item.tag}</span>
+                    <span class="seal-tag ${(item.tag || '').includes('易错') ? 'high-freq' : 'real-exam'}">${escapeHtml(item.tag || topic.title)}</span>
                   </div>
                   <div style="margin:8px 0;">
-                    <div class="classical-text" style="font-size:16px;">${renderClassical(item.examples[0].text)}</div>
-                    <div style="font-size:12px;color:var(--ink-tertiary);margin-top:2px;">${item.examples[0].source}</div>
+                    ${
+                      firstEx
+                        ? `<div class="classical-text" style="font-size:15.5px;">${renderClassical(firstEx.text)}</div>
+                           <div style="font-size:12px;color:var(--ink-tertiary);margin-top:2px;">${escapeHtml(firstEx.source || '')}</div>`
+                        : `<div style="font-size:13.5px;color:var(--ink-tertiary);">点击翻转查看该文化常识的准确含义</div>`
+                    }
                   </div>
                   <div class="flip-hint-footer">
                     <span>点击翻转查看释义</span>
@@ -1004,13 +1161,17 @@ function renderCultureView() {
 
                 <div class="flip-face flip-back">
                   <div style="display:flex;justify-content:space-between;align-items:center;">
-                    <span style="font-family:var(--font-serif);font-size:20px;font-weight:700;">${item.term}（${item.pinyin}）</span>
-                    <span style="font-size:12px;opacity:0.8;">${item.tag}</span>
+                    <span style="font-family:var(--font-serif);font-size:18px;font-weight:700;">${escapeHtml(item.term)}${item.pinyin ? `（${escapeHtml(item.pinyin)}）` : ''}</span>
+                    <span style="font-size:11.5px;opacity:0.8;">${escapeHtml(item.tag || '')}</span>
                   </div>
-                  <div class="flip-meaning">${item.meaning}</div>
-                  <div style="font-size:12.5px;opacity:0.88;">
-                    ${item.examples.map((e) => `<div>· ${e.text.replace(/\[|\]/g, '')}（${e.source}）</div>`).join('')}
-                  </div>
+                  <div class="flip-meaning">${escapeHtml(item.meaning || '')}</div>
+                  ${
+                    item.examples && item.examples.length
+                      ? `<div style="font-size:12px;opacity:0.88;">
+                          ${item.examples.slice(0, 2).map((e) => `<div>· ${escapeHtml(e.text.replace(/\[|\]/g, ''))}${e.source ? `（${escapeHtml(e.source)}）` : ''}</div>`).join('')}
+                        </div>`
+                      : ''
+                  }
                   <div class="flip-hint-footer">
                     <span>再次点击翻回正面</span>
                     <span>✓ 已计入掌握</span>
@@ -1024,12 +1185,11 @@ function renderCultureView() {
       </div>
     `;
   } else {
-    // 10 题速测模式
     if (ui.quizIndex >= ui.quizList.length) {
       contentHtml = `
         <section class="card practice-card-lg" style="text-align:center;">
-          <div style="font-size:48px;margin-bottom:10px;">🏆</div>
-          <h3 style="font-family:var(--font-serif);font-size:26px;margin-bottom:8px;">文化常识速测完成！</h3>
+          <div style="font-family:var(--font-serif);font-size:44px;color:var(--celadon);margin-bottom:10px;">善</div>
+          <h3 style="font-family:var(--font-serif);font-size:26px;margin-bottom:8px;">「${escapeHtml(topic.title)}」速测完成！</h3>
           <p style="font-size:16px;color:var(--ink-secondary);margin-bottom:22px;">
             本次得分：<strong style="color:var(--celadon);font-size:24px;">${ui.quizScore} / ${ui.quizList.length}</strong>
           </p>
@@ -1047,10 +1207,14 @@ function renderCultureView() {
             <span class="seal-tag idiom">第 ${ui.quizIndex + 1} / ${ui.quizList.length} 题</span>
             <span style="font-size:13px;color:var(--ink-tertiary);">当前得分：${ui.quizScore}</span>
           </div>
-          <p style="font-size:14px;color:var(--ink-secondary);margin-bottom:8px;">根据下列古文例句，选出加点字「${q.item.term}」的准确含义：</p>
+          <p style="font-size:14px;color:var(--ink-secondary);margin-bottom:8px;">
+            ${q.ex ? `根据下列古文例句，选出「${escapeHtml(q.item.term)}」的准确含义：` : `请选出文化常识「${escapeHtml(q.item.term)}」的准确含义：`}
+          </p>
           <div style="padding:20px 24px;border-radius:14px;background:#FAF7F0;margin-bottom:20px;">
-            <div class="classical-text" style="font-size:22px;font-weight:700;">${renderClassical(q.ex.text)}</div>
-            <div style="font-size:12.5px;color:var(--ink-tertiary);margin-top:6px;">${q.ex.source}</div>
+            <div class="classical-text" style="font-size:22px;font-weight:700;">
+              ${q.ex ? renderClassical(q.ex.text) : escapeHtml(q.item.term)}
+            </div>
+            ${q.ex && q.ex.source ? `<div style="font-size:12.5px;color:var(--ink-tertiary);margin-top:6px;">${escapeHtml(q.ex.source)}</div>` : ''}
           </div>
           <div class="choice-list">
             ${q.options
@@ -1062,9 +1226,9 @@ function renderCultureView() {
                   else if (opt.id === ui.quizAnswered) cls += ' wrong';
                 }
                 return `
-                <button type="button" class="${cls}" data-quiz-opt="${opt.id}" ${ui.quizAnswered ? 'disabled' : ''}>
+                <button type="button" class="${cls}" data-quiz-opt="${escapeHtml(opt.id)}" ${ui.quizAnswered ? 'disabled' : ''}>
                   <span class="choice-key">${key}</span>
-                  <span>${opt.meaning}</span>
+                  <span>${escapeHtml(opt.meaning)}</span>
                 </button>
               `;
               })
@@ -1082,15 +1246,26 @@ function renderCultureView() {
 
   return `
     <div class="page-container">
+      <!-- 10 大文化常识专题切换条 -->
+      <div class="topic-strip">
+        ${CULTURE_TOPICS.map(
+          (t) => `
+          <button type="button" class="topic-pill ${t.code === topic.code ? 'active' : ''}" data-select-culture="${t.code}">
+            <span>${t.code} ${escapeHtml(t.title)}</span>
+          </button>
+        `
+        ).join('')}
+      </div>
+
       <div class="wall-controls">
         <div>
-          <span class="seal-tag real-exam" style="margin-bottom:6px;">附录 2 · 专题 01</span>
-          <h2 style="font-family:var(--font-serif);font-size:24px;">${topic.title}</h2>
-          <p style="font-size:13.5px;color:var(--ink-secondary);margin-top:4px;">${topic.intro}</p>
+          <span class="seal-tag real-exam" style="margin-bottom:6px;">附录 2 · 专题 ${topic.code}</span>
+          <h2 style="font-family:var(--font-serif);font-size:24px;">${escapeHtml(topic.title)}</h2>
+          <p style="font-size:13.5px;color:var(--ink-secondary);margin-top:4px;">${escapeHtml(topic.intro || '')}</p>
         </div>
         <div class="studio-steps">
           <button class="studio-step-tab ${ui.cultureMode === 'cards' ? 'active' : ''}" data-culture-mode="cards">${ICONS.cards}<span>3D 精读闪卡</span></button>
-          <button class="studio-step-tab ${ui.cultureMode === 'quiz' ? 'active' : ''}" data-culture-mode="quiz">${ICONS.bolt}<span>10 题速测挑战</span></button>
+          <button class="studio-step-tab ${ui.cultureMode === 'quiz' ? 'active' : ''}" data-culture-mode="quiz">${ICONS.bolt}<span>本专题速测（${items.length} 题）</span></button>
         </div>
       </div>
 
@@ -1129,18 +1304,18 @@ function renderMistakesView() {
         <section class="card" style="padding:22px 26px;margin-bottom:14px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
             <div style="display:flex;align-items:center;gap:8px;">
-              <span class="seal-tag high-freq">实词 · ${m.wordChar}</span>
-              <span class="seal-tag neutral">${m.sourceLabel}</span>
-              ${m.methodTag ? `<span class="seal-tag real-exam">${m.methodTag}</span>` : ''}
+              <span class="seal-tag high-freq">实词 · ${escapeHtml(m.wordChar)}</span>
+              <span class="seal-tag neutral">${escapeHtml(m.sourceLabel)}</span>
+              ${m.methodTag ? `<span class="seal-tag real-exam">${escapeHtml(m.methodTag)}</span>` : ''}
             </div>
-            <button class="btn btn-secondary btn-sm" data-remove-mistake="${m.id}">✓ 我已攻克</button>
+            <button class="btn btn-secondary btn-sm" data-remove-mistake="${escapeHtml(m.id)}">✓ 我已攻克</button>
           </div>
           <div style="font-size:15.5px;font-weight:600;margin-bottom:10px;">${renderClassical(m.prompt)}</div>
           <div style="display:flex;gap:20px;font-size:13.5px;margin-bottom:8px;">
             <span style="color:var(--cinnabar);">你的作答：${escapeHtml(m.userAnswer || '（未填）')}</span>
             <span style="color:var(--celadon);font-weight:700;">参考答案：${escapeHtml(m.correctAnswer)}</span>
           </div>
-          ${m.analysis ? `<div style="font-size:13px;color:var(--ink-secondary);background:#FAF7F0;padding:10px 14px;border-radius:10px;">${m.analysis}</div>` : ''}
+          ${m.analysis ? `<div style="font-size:13px;color:var(--ink-secondary);background:#FAF7F0;padding:10px 14px;border-radius:10px;">${escapeHtml(m.analysis)}</div>` : ''}
         </section>
       `
               )
@@ -1186,6 +1361,7 @@ function renderDrawer() {
 // 总渲染调度
 // ============================================================================
 function render() {
+  if (!ui.loaded) return;
   renderTopbar();
   const main = document.getElementById('main-canvas');
   if (ui.route === 'dashboard') main.innerHTML = renderDashboard();
@@ -1198,12 +1374,12 @@ function render() {
 }
 
 // ============================================================================
-// 全局事件委托（丝滑响应触控与键鼠）
+// 全局事件委托
 // ============================================================================
 document.addEventListener('click', (e) => {
   const target = e.target;
 
-  // 语音朗读按钮（最优先拦截，避免触发父卡片的跳转或翻牌）
+  // 语音朗读（最优先拦截）
   const speakBtn = target.closest('[data-speak]');
   if (speakBtn) {
     e.stopPropagation();
@@ -1224,28 +1400,36 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // 打开某个实词
-  const openWordEl = target.closest('[data-open-word]');
-  if (openWordEl) {
-    stopSpeaking();
-    ui.activeWordId = Number(openWordEl.dataset.openWord);
-    ui.route = 'word';
-    ui.activeStep = 'learn';
-    ui.activePassageIdx = 0;
-    ui.activeStoryBlank = 0;
-    ui.activeNoteKey = null;
-    document.getElementById('main-canvas').scrollTop = 0;
+  // 40 天上一天 / 下一天
+  const stepDayBtn = target.closest('[data-step-day]');
+  if (stepDayBtn) {
+    const delta = Number(stepDayBtn.dataset.stepDay);
+    store.setCurrentDay(store.state.currentDay + delta);
     render();
     return;
   }
 
-  // 未解锁实词轻提示
-  if (target.closest('[data-locked-word]')) {
-    showToast('当前为 Day 1 体验版，其余 117 个实词确认体验后即可一键批量导入');
+  // 打开某个实词
+  const openWordEl = target.closest('[data-open-word]');
+  if (openWordEl) {
+    stopSpeaking();
+    const wid = Number(openWordEl.dataset.openWord);
+    const wObj = WORDS_DATA.find((w) => w.id === wid);
+    if (wObj) {
+      ui.activeWordId = wid;
+      store.setCurrentDay(wObj.day);
+      ui.route = 'word';
+      ui.activeStep = 'learn';
+      ui.activePassageIdx = 0;
+      ui.activeStoryBlank = 0;
+      ui.activeNoteKey = null;
+      document.getElementById('main-canvas').scrollTop = 0;
+      render();
+    }
     return;
   }
 
-  // 8大方法抽屉
+  // 8 大方法抽屉
   if (target.closest('#open-methods-drawer')) {
     ui.drawerOpen = true;
     renderDrawer();
@@ -1266,14 +1450,12 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 1: 切换词义树全部展开/逐步推演
   if (target.closest('#toggle-tree-mode')) {
     ui.treeExpandAll = !ui.treeExpandAll;
     render();
     return;
   }
 
-  // Step 1: 点击树节点展开/收起
   const treeNode = target.closest('[data-toggle-node]');
   if (treeNode && !ui.treeExpandAll) {
     const id = treeNode.dataset.toggleNode;
@@ -1283,7 +1465,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 1: 遮罩背诵开关
   if (target.closest('#toggle-mask-mode')) {
     ui.maskMode = !ui.maskMode;
     ui.revealedMasks.clear();
@@ -1291,7 +1472,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 1: 点击翻牌单个遮罩
   const maskEl = target.closest('[data-reveal-mask]');
   if (maskEl && ui.maskMode) {
     const k = maskEl.dataset.revealMask;
@@ -1301,11 +1481,11 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 1: 标记已读并进入下一步
-  if (target.closest('#btn-complete-learn')) {
+  const completeLearnBtn = target.closest('#btn-complete-learn');
+  if (completeLearnBtn) {
     const word = getActiveWord();
     store.markLearned(word.id);
-    ui.activeStep = 'modern';
+    ui.activeStep = completeLearnBtn.dataset.nextStep || 'modern';
     showToast(`已完成「${word.char}」说文与义项精读`);
     document.getElementById('main-canvas').scrollTop = 0;
     render();
@@ -1322,8 +1502,9 @@ document.addEventListener('click', (e) => {
       const id = inp.dataset.modernId;
       const val = inp.value.trim();
       answers[id] = val;
-      const item = word.modernPractice.find((m) => m.id === id);
-      const ok = checkFillAnswer(val, item.accept);
+      const item = (word.modernPractice || []).find((m) => m.id === id);
+      if (!item) return;
+      const ok = checkFillAnswer(val, item.accept || [item.answer]);
       if (!ok) {
         allCorrect = false;
         store.addMistake({
@@ -1354,7 +1535,7 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 3: 小故事槽位选择 / 清空
+  // Step 3: 小故事
   const slotBtn = target.closest('[data-story-slot]');
   if (slotBtn) {
     const word = getActiveWord();
@@ -1370,7 +1551,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 3: 点击词库胶囊填入空位
   const chipBtn = target.closest('[data-story-chip]');
   if (chipBtn) {
     const word = getActiveWord();
@@ -1380,7 +1560,6 @@ document.addEventListener('click', (e) => {
     const totalBlanks = word.storyPractice.segments.filter((s) => typeof s !== 'string').length;
     wState.storyBlanks[ui.activeStoryBlank] = text;
     store.save();
-    // 自动跳到下一个未填的空位
     for (let i = 0; i < totalBlanks; i++) {
       const next = (ui.activeStoryBlank + 1 + i) % totalBlanks;
       if (!wState.storyBlanks[next]) {
@@ -1398,7 +1577,7 @@ document.addEventListener('click', (e) => {
     const blanks = word.storyPractice.segments.filter((s) => typeof s !== 'string');
     let allCorrect = true;
     blanks.forEach((b) => {
-      if (!checkFillAnswer(wState.storyBlanks[b.blank] || '', b.accept)) {
+      if (!checkFillAnswer(wState.storyBlanks[b.blank] || '', b.accept || [b.answer])) {
         allCorrect = false;
       }
     });
@@ -1419,7 +1598,7 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 4: 切换课外语段
+  // Step 4: 课外语段
   const passageTab = target.closest('[data-passage-idx]');
   if (passageTab) {
     ui.activePassageIdx = Number(passageTab.dataset.passageIdx);
@@ -1428,7 +1607,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 4: 点击文言文注释角标
   const noteBtn = target.closest('[data-note-idx]');
   if (noteBtn) {
     const word = getActiveWord();
@@ -1444,7 +1622,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 4: 折叠/展开方法提示
   const hintBtn = target.closest('[data-toggle-hint]');
   if (hintBtn) {
     const qId = hintBtn.dataset.toggleHint;
@@ -1454,7 +1631,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 4: 选择题作答
   const choiceBtn = target.closest('[data-choice-q]');
   if (choiceBtn) {
     const word = getActiveWord();
@@ -1468,7 +1644,7 @@ document.addEventListener('click', (e) => {
       store.addMistake({
         id: qId,
         wordChar: word.char,
-        sourceLabel: `课外迁移 · ${p.source}`,
+        sourceLabel: `课外迁移 · ${p.source || ''}`,
         prompt: q.prompt,
         userAnswer: `选 ${val}`,
         correctAnswer: `选 ${q.answer}`,
@@ -1481,7 +1657,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // Step 4: 填空题提交
   const fillBtn = target.closest('[data-submit-fill]');
   if (fillBtn) {
     const word = getActiveWord();
@@ -1494,13 +1669,13 @@ document.addEventListener('click', (e) => {
     }
     const p = word.passages[ui.activePassageIdx];
     const q = p.questions.find((item) => item.id === qId);
-    const ok = checkFillAnswer(val, q.accept);
+    const ok = checkFillAnswer(val, q.accept || [q.answer]);
     store.savePassageAnswer(word.id, qId, { value: val, correct: ok });
     if (!ok) {
       store.addMistake({
         id: qId,
         wordChar: word.char,
-        sourceLabel: `课外迁移 · ${p.source}`,
+        sourceLabel: `课外迁移 · ${p.source || ''}`,
         prompt: q.prompt,
         userAnswer: val,
         correctAnswer: q.answer,
@@ -1513,7 +1688,7 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // 120 实词墙排序
+  // 120 墙排序
   const sortBtn = target.closest('[data-wall-sort]');
   if (sortBtn) {
     ui.wallSort = sortBtn.dataset.wallSort;
@@ -1521,7 +1696,17 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // 虚词实验室：年级筛选
+  // 虚词切换
+  const selFw = target.closest('[data-select-fw]');
+  if (selFw) {
+    stopSpeaking();
+    ui.activeFwCode = selFw.dataset.selectFw;
+    ui.selectedZhiSentence = null;
+    ui.zhiGradeFilter = 'all';
+    render();
+    return;
+  }
+
   const gradeBtn = target.closest('[data-zhi-grade]');
   if (gradeBtn) {
     ui.zhiGradeFilter = gradeBtn.dataset.zhiGrade;
@@ -1529,7 +1714,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // 虚词实验室：点击选中句子
   const zhiSent = target.closest('[data-zhi-sentence]');
   if (zhiSent) {
     const id = Number(zhiSent.dataset.zhiSentence);
@@ -1538,23 +1722,21 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // 虚词实验室：点击移出已归类句子
   const remZhi = target.closest('[data-remove-zhi]');
   if (remZhi) {
-    const sId = Number(remZhi.dataset.removeZhi);
-    delete store.state.zhiAssignments[sId];
-    store.state.zhiChecked = false;
+    const fwState = store.ensureFw(ui.activeFwCode);
+    delete fwState.assignments[Number(remZhi.dataset.removeZhi)];
+    fwState.checked = false;
     store.save();
     render();
     return;
   }
 
-  // 虚词实验室：点击桶将当前选中句子归入
   const zhiBucket = target.closest('[data-zhi-bucket]');
   if (zhiBucket && ui.selectedZhiSentence) {
-    const bId = Number(zhiBucket.dataset.zhiBucket);
-    store.state.zhiAssignments[ui.selectedZhiSentence] = bId;
-    store.state.zhiChecked = false;
+    const fwState = store.ensureFw(ui.activeFwCode);
+    fwState.assignments[ui.selectedZhiSentence] = Number(zhiBucket.dataset.zhiBucket);
+    fwState.checked = false;
     store.save();
     ui.selectedZhiSentence = null;
     render();
@@ -1562,7 +1744,8 @@ document.addEventListener('click', (e) => {
   }
 
   if (target.closest('#btn-check-zhi')) {
-    store.state.zhiChecked = true;
+    const fwState = store.ensureFw(ui.activeFwCode);
+    fwState.checked = true;
     store.save();
     showToast('已核对全部归类结果：黛青为正确，朱砂为需调整');
     render();
@@ -1570,26 +1753,34 @@ document.addEventListener('click', (e) => {
   }
 
   if (target.closest('#btn-reset-zhi')) {
-    store.state.zhiAssignments = {};
-    store.state.zhiChecked = false;
+    const fwState = store.ensureFw(ui.activeFwCode);
+    fwState.assignments = {};
+    fwState.checked = false;
     ui.selectedZhiSentence = null;
     store.save();
-    showToast('已清空虚词「之」归类记录');
+    showToast('已清空当前虚词归类记录');
     render();
     return;
   }
 
-  // 文化常识：切换闪卡/速测
+  // 文化常识专题切换
+  const selCul = target.closest('[data-select-culture]');
+  if (selCul) {
+    stopSpeaking();
+    ui.activeCultureCode = selCul.dataset.selectCulture;
+    ui.cultureMode = 'cards';
+    render();
+    return;
+  }
+
   const cMode = target.closest('[data-culture-mode]');
   if (cMode) {
-    const m = cMode.dataset.cultureMode;
-    if (m === 'quiz') startCultureQuiz();
+    if (cMode.dataset.cultureMode === 'quiz') startCultureQuiz();
     else ui.cultureMode = 'cards';
     render();
     return;
   }
 
-  // 文化常识：3D 翻牌
   const flipCard = target.closest('[data-flip-culture]');
   if (flipCard) {
     const id = flipCard.dataset.flipCulture;
@@ -1603,7 +1794,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // 文化常识：速测选择
   const quizOpt = target.closest('[data-quiz-opt]');
   if (quizOpt && !ui.quizAnswered) {
     const chosenId = quizOpt.dataset.quizOpt;
@@ -1631,7 +1821,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // 错题本：移出错题 / 重置全部数据
   const remMistake = target.closest('[data-remove-mistake]');
   if (remMistake) {
     store.removeMistake(remMistake.dataset.removeMistake);
@@ -1652,12 +1841,31 @@ document.addEventListener('click', (e) => {
   }
 });
 
-// 支持 HTML5 拖拽归类虚词「之」
+// 下拉切换天数 & 搜索框实时输入
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'day-selector') {
+    store.setCurrentDay(Number(e.target.value));
+    render();
+  }
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'wall-search-input') {
+    ui.wallQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    const newInp = document.getElementById('wall-search-input');
+    if (newInp) {
+      newInp.focus();
+      newInp.setSelectionRange(pos, pos);
+    }
+  }
+});
+
+// 拖拽归类虚词
 document.addEventListener('dragstart', (e) => {
   const chip = e.target.closest('[data-zhi-sentence]');
-  if (chip) {
-    e.dataTransfer.setData('text/plain', chip.dataset.zhiSentence);
-  }
+  if (chip) e.dataTransfer.setData('text/plain', chip.dataset.zhiSentence);
 });
 
 document.addEventListener('dragover', (e) => {
@@ -1681,14 +1889,14 @@ document.addEventListener('drop', (e) => {
   const sId = Number(e.dataTransfer.getData('text/plain'));
   const bId = Number(bucket.dataset.zhiBucket);
   if (sId && bId) {
-    store.state.zhiAssignments[sId] = bId;
-    store.state.zhiChecked = false;
+    const fwState = store.ensureFw(ui.activeFwCode);
+    fwState.assignments[sId] = bId;
+    fwState.checked = false;
     store.save();
     render();
   }
 });
 
-// 回车快捷提交填空题
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.classList.contains('passage-fill-input')) {
     const qId = e.target.dataset.fillQ;
@@ -1697,5 +1905,24 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// 初始渲染
-render();
+// 并行加载全量题库启动应用
+async function bootstrap() {
+  const main = document.getElementById('main-canvas');
+  main.innerHTML = `<div class="page-container" style="text-align:center;padding:120px 20px;color:var(--ink-tertiary);font-family:var(--font-serif);font-size:18px;">正在展开全书 120 实词书案…</div>`;
+  try {
+    const [wRes, fwRes, cRes] = await Promise.all([
+      fetch('./data/words_all.json'),
+      fetch('./data/function_words.json'),
+      fetch('./data/culture_all.json'),
+    ]);
+    WORDS_DATA = await wRes.json();
+    FUNCTION_WORDS = await fwRes.json();
+    CULTURE_TOPICS = await cRes.json();
+    ui.loaded = true;
+    render();
+  } catch (err) {
+    main.innerHTML = `<div class="page-container" style="text-align:center;padding:100px 20px;color:var(--cinnabar);">题库加载失败，请刷新重试：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+bootstrap();
