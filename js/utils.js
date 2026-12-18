@@ -10,21 +10,22 @@ export function escapeHtml(str = '') {
 
 /**
  * 将带 [字] 标记的古文渲染为带朱砂字下着重号的 HTML
- * 同时将注释标记 ①②③④⑤ 渲染为可点击高亮角标
+ * 同时将注释标记 ①②③④⑤ 渲染为自带行内浮动气泡的交互锚点（悬停/轻点一目了然）
  */
 export function renderClassical(text, notes = []) {
   let html = escapeHtml(text);
   // 渲染加点着重字 [安] -> <span class="emph-char">安</span>
   html = html.replace(/\[([^\]]+)\]/g, '<span class="emph-char">$1</span>');
 
-  // 渲染注释角标 ① ② ③ ④ ⑤
+  // 渲染行内浮动气泡注释 ① ② ③ ④ ⑤
   if (notes && notes.length > 0) {
     notes.forEach((n, idx) => {
       const safeMark = escapeHtml(n.mark);
-      const safeDesc = escapeHtml(`${n.term}：${n.desc}`);
+      const safeTerm = escapeHtml(n.term || '');
+      const safeDesc = escapeHtml(n.desc || '');
       html = html.replace(
         safeMark,
-        `<button type="button" class="note-trigger" data-note-idx="${idx}" title="${safeDesc}">${safeMark}</button>`
+        `<span class="note-anchor" data-note-anchor="${idx}"><button type="button" class="note-trigger" data-note-idx="${idx}" aria-label="注释 ${safeMark} ${safeTerm}">${safeMark}</button><span class="note-popover" role="tooltip"><span class="note-popover-term">${safeMark} ${safeTerm}</span><span class="note-popover-desc">${safeDesc}</span></span></span>`
       );
     });
   }

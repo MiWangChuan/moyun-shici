@@ -346,7 +346,14 @@ button {
   background: var(--cinnabar);
 }
 
-/* 文言文注释角标 */
+/* 文言文行内浮动气泡注释（悬停 / 点击一目了然） */
+.note-anchor {
+  position: relative;
+  display: inline-block;
+  text-indent: 0;
+  vertical-align: baseline;
+}
+
 .note-trigger {
   display: inline-flex;
   align-items: center;
@@ -358,7 +365,7 @@ button {
   background: var(--celadon-soft);
   border: 1px solid var(--celadon-border);
   border-radius: 5px;
-  padding: 0 4px;
+  padding: 0 4.5px;
   margin: 0 2px;
   vertical-align: super;
   line-height: 1.35;
@@ -366,9 +373,70 @@ button {
   transition: all 0.18s ease;
 }
 
-.note-trigger:hover, .note-trigger.active {
+.note-trigger:hover,
+.note-anchor.open .note-trigger {
   background: var(--celadon);
   color: #FFFDF9;
+  transform: translateY(-1px);
+  box-shadow: 0 3px 8px rgba(42, 91, 78, 0.25);
+}
+
+.note-popover {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%) translateY(6px);
+  min-width: 170px;
+  max-width: 280px;
+  width: max-content;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: #23201C;
+  color: #FFFDF9;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.55;
+  letter-spacing: 0.01em;
+  text-align: left;
+  text-indent: 0;
+  box-shadow: 0 14px 32px rgba(20, 17, 13, 0.26), 0 2px 6px rgba(20, 17, 13, 0.12);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 60;
+  transition: opacity 0.18s var(--ease-out), transform 0.2s var(--ease-out), visibility 0.18s;
+}
+
+.note-popover::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  transform: translateX(-50%);
+  border: 6px solid transparent;
+  border-top-color: #23201C;
+}
+
+.note-anchor:hover .note-popover,
+.note-anchor.open .note-popover {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+
+.note-popover-term {
+  display: block;
+  font-weight: 700;
+  color: #F0C982;
+  margin-bottom: 2px;
+  font-size: 13px;
+}
+
+.note-popover-desc {
+  display: block;
+  color: rgba(255, 253, 249, 0.92);
+  font-weight: 400;
 }
 
 /* 印章与标签 */
@@ -575,56 +643,161 @@ button {
   line-height: 1;
 }
 
-/* 40 天快捷切换器 */
-.day-switcher-bar {
+/* 自由目标与排序控制条 */
+.hero-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.hero-pill-group {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: rgba(255, 253, 249, 0.14);
-  border: 1px solid rgba(255, 253, 249, 0.22);
+  gap: 3px;
+  background: rgba(255, 253, 249, 0.13);
+  border: 1px solid rgba(255, 253, 249, 0.2);
   border-radius: 99px;
-  padding: 4px 6px;
-  margin-bottom: 12px;
+  padding: 3px;
 }
 
-.day-step-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
+.hero-pill-label {
+  font-size: 11.5px;
+  color: rgba(255, 253, 249, 0.72);
+  padding: 0 8px 0 10px;
+  font-weight: 600;
+}
+
+.hero-pill-btn {
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 253, 249, 0.85);
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.hero-pill-btn:hover {
+  background: rgba(255, 253, 249, 0.16);
   color: #FFFDF9;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  transition: background 0.18s ease;
 }
 
-.day-step-btn:hover:not(:disabled) {
-  background: rgba(255, 253, 249, 0.2);
+.hero-pill-btn.active {
+  background: #FFFDF9;
+  color: var(--celadon-deep);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
 }
 
-.day-step-btn:disabled {
-  opacity: 0.32;
-  cursor: default;
-}
-
-.day-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  border: none;
+.hero-custom-num {
+  width: 44px;
+  padding: 3px 6px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 253, 249, 0.28);
+  background: rgba(255, 253, 249, 0.15);
   color: #FFFDF9;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  padding: 2px 8px;
-  cursor: pointer;
+  text-align: center;
   outline: none;
 }
 
-.day-select option {
-  color: var(--ink-primary);
-  background: var(--paper-elevated);
+.hero-custom-num::placeholder {
+  color: rgba(255, 253, 249, 0.55);
+}
+
+.hero-refresh-btn {
+  padding: 5px 12px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 253, 249, 0.28);
+  background: rgba(255, 253, 249, 0.12);
+  color: #FFFDF9;
+  font-size: 12px;
+  font-weight: 600;
+  transition: all 0.18s ease;
+}
+
+.hero-refresh-btn:hover {
+  background: rgba(255, 253, 249, 0.24);
+}
+
+/* 过关变色强化：首页实词卡片 */
+.word-entry-card.mastered {
+  background: linear-gradient(155deg, rgba(42, 91, 78, 0.11) 0%, rgba(42, 91, 78, 0.04) 100%);
+  border-color: rgba(42, 91, 78, 0.42);
+  box-shadow: 0 6px 20px rgba(42, 91, 78, 0.09);
+}
+
+.word-entry-card.mastered .word-big-char {
+  color: var(--celadon-deep);
+}
+
+.word-entry-card.in-progress {
+  background: linear-gradient(155deg, rgba(178, 125, 44, 0.09) 0%, rgba(255, 253, 249, 0.96) 100%);
+  border-color: rgba(178, 125, 44, 0.35);
+}
+
+.mastered-ribbon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: var(--celadon);
+  color: #FFFDF9;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* 精研台顶部已过关词胶囊变色 */
+.word-pill-btn.mastered {
+  background: rgba(42, 91, 78, 0.13);
+  border-color: var(--celadon-border);
+  color: var(--celadon-deep);
+}
+
+.word-pill-btn.mastered.active {
+  background: var(--celadon);
+  color: #FFFDF9;
+  border-color: var(--celadon);
+}
+
+/* 120 实词墙状态图例 */
+.wall-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  margin-top: 8px;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+  display: inline-block;
+}
+
+.legend-swatch.mastered { background: var(--celadon); }
+.legend-swatch.progress { background: rgba(178, 125, 44, 0.28); border: 1px solid var(--ochre-border); }
+.legend-swatch.todo { background: var(--paper-surface); border: 1px solid var(--border-medium); }
+
+.wall-tile-check {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #E8D5A7;
 }
 
 /* 专题横向胶囊切换栏（12 虚词 / 10 文化常识） */

@@ -76,9 +76,7 @@ const ui = {
   treeExpandAll: true,
   activeStoryBlank: 0,
   openedHints: new Set(),
-  activeNoteKey: null,
-  // 120 墙
-  wallSort: 'day',
+  // 120 墙搜索
   wallQuery: '',
   // 虚词实验室（01 之 ~ 12 焉）
   activeFwCode: '01',
@@ -95,12 +93,53 @@ const ui = {
   drawerOpen: false,
 };
 
-function getActiveWord() {
-  return WORDS_DATA.find((w) => w.id === ui.activeWordId) || WORDS_DATA[0];
+const CATALOG_MAP = Object.fromEntries(FULL_CATALOG.map((c) => [c.id, c]));
+
+function getSortedWords(mode = store.state.sortMode) {
+  const arr = [...WORDS_DATA];
+  if (mode === 'freq') {
+    arr.sort((a, b) => (b.freq || 0) - (a.freq || 0) || a.id - b.id);
+  } else if (mode === 'grade') {
+    arr.sort((a, b) => (a.gradeLevel || 7) - (b.gradeLevel || 7) || (b.freq || 0) - (a.freq || 0) || a.id - b.id);
+  } else {
+    // 按音序 A-Z
+    arr.sort((a, b) => {
+      const la = (CATALOG_MAP[a.id] && CATALOG_MAP[a.id].letter) || 'Z';
+      const lb = (CATALOG_MAP[b.id] && CATALOG_MAP[b.id].letter) || 'Z';
+      return la.localeCompare(lb) || a.id - b.id;
+    });
+  }
+  return arr;
 }
 
-function getWordsForDay(day) {
-  return WORDS_DATA.filter((w) => w.day === day);
+function getTodayWords(forceRefresh = false) {
+  const count = store.state.dailyCount || 3;
+  const sorted = getSortedWords(store.state.sortMode);
+
+  if (!forceRefresh && Array.isArray(store.state.todayIds) && store.state.todayIds.length === count) {
+    const mapped = store.state.todayIds
+      .map((id) => WORDS_DATA.find((w) => w.id === id))
+      .filter(Boolean);
+    if (mapped.length === count) return mapped;
+  }
+
+  // 优先按当前排序抽取尚未过关的词；如果未过关的不足 count 个，补足其余词
+  const unmastered = sorted.filter((w) => !store.getWordCompletion(w).mastered);
+  const picked = unmastered.slice(0, count);
+  if (picked.length < count) {
+    for (const w of sorted) {
+      if (!picked.some((p) => p.id === w.id)) {
+        picked.push(w);
+        if (picked.length >= count) break;
+      }
+    }
+  }
+  store.setTodayIds(picked.map((w) => w.id));
+  return picked;
+}
+
+function getActiveWord() {
+  return WORDS_DATA.find((w) => w.id === ui.activeWordId) || WORDS_DATA[0];
 }
 
 function getActiveFw() {
@@ -123,8 +162,11 @@ function renderTopbar() {
   const totalCultureItems = CULTURE_TOPICS.reduce((acc, c) => acc + (c.items ? c.items.length : 0), 0);
   const cultureDoneCount = Object.keys(store.state.cultureMastered).length;
 
+  const todayWords = getTodayWords(false);
+  const todaySum = store.getBatchSummary(todayWords);
+
   const navItems = [
-    { id: 'dashboard', label: '今日书案', badge: `Day ${store.state.currentDay}` },
+    { id: 'dashboard', label: '今日书案', badge: `${todaySum.masteredWords}/${todaySum.totalWords}` },
     { id: 'word', label: '实词精研', badge: `${globalSum.mastered}/120` },
     { id: 'catalog', label: '120 实词墙', badge: '' },
     { id: 'zhi', label: '12 虚词', badge: `${fwDoneCount}/${totalFwSentences}` },
@@ -172,44 +214,65 @@ function renderTopbar() {
 }
 
 // ============================================================================
-// 视图 1：今日书案（40 天自由切换）
+// 视图 1：今日书案（自由设定今日学几个 + 三维排序 + 过关变色）
 // ============================================================================
 function renderDashboard() {
-  const curDay = store.state.currentDay;
-  const dayWords = getWordsForDay(curDay);
-  const daySum = store.getDaySummary(dayWords);
+  const todayWords = getTodayWords(false);
+  const todaySum = store.getBatchSummary(todayWords);
   const globalSum = store.getGlobalSummary(WORDS_DATA);
-  const watermark = dayWords.map((w) => w.char).join('');
-  const dayWordNames = dayWords.map((w) => w.char).join('、');
-
-  const dayOptions = Array.from({ length: 40 }, (_, i) => {
-    const d = i + 1;
-    const ws = getWordsForDay(d).map((w) => w.char).join('');
-    return `<option value="${d}" ${d === curDay ? 'selected' : ''}>DAY ${String(d).padStart(2, '0')} / 40 · ${ws}</option>`;
-  }).join('');
+  const watermark = todayWords.slice(0, 3).map((w) => w.char).join('');
+  const sortMode = store.state.sortMode;
+  const dailyCount = store.state.dailyCount;
+  const sortLabelMap = { freq: '按考频优先', grade: '按课本年级', letter: '按音序 A–Z' };
+  const presets = [1, 2, 3, 5, 8];
 
   return `
     <div class="page-container">
       <section class="hero-banner" data-watermark="${escapeHtml(watermark)}">
         <div>
-          <div class="day-switcher-bar">
-            <button type="button" class="day-step-btn" data-step-day="-1" ${curDay <= 1 ? 'disabled' : ''} title="上一天">‹</button>
-            <select class="day-select" id="day-selector" aria-label="切换学习天数">
-              ${dayOptions}
-            </select>
-            <button type="button" class="day-step-btn" data-step-day="1" ${curDay >= 40 ? 'disabled' : ''} title="下一天">›</button>
+          <div class="hero-controls-row">
+            <div class="hero-pill-group" role="group" aria-label="排序方式">
+              <span class="hero-pill-label">排序</span>
+              <button type="button" class="hero-pill-btn ${sortMode === 'freq' ? 'active' : ''}" data-set-sort="freq">按考频</button>
+              <button type="button" class="hero-pill-btn ${sortMode === 'grade' ? 'active' : ''}" data-set-sort="grade">按课本年级</button>
+              <button type="button" class="hero-pill-btn ${sortMode === 'letter' ? 'active' : ''}" data-set-sort="letter">按音序</button>
+            </div>
+
+            <div class="hero-pill-group" role="group" aria-label="今日学习数量">
+              <span class="hero-pill-label">今天学</span>
+              ${presets
+                .map(
+                  (n) =>
+                    `<button type="button" class="hero-pill-btn ${dailyCount === n ? 'active' : ''}" data-set-daily="${n}">${n}个</button>`
+                )
+                .join('')}
+              <input
+                type="number"
+                min="1"
+                max="20"
+                id="custom-daily-input"
+                class="hero-custom-num"
+                placeholder="自定"
+                value="${presets.includes(dailyCount) ? '' : dailyCount}"
+                title="输入 1-20 自定义今日学习个数"
+              />
+            </div>
+
+            <button type="button" class="hero-refresh-btn" id="btn-refresh-batch" title="按当前排序重新抽取未过关的新词">↻ 换一批未过关</button>
           </div>
+
           <h2 class="hero-title">先解字源本义，再入语境迁移</h2>
-          <p class="hero-desc">第 ${curDay} 天精研 3 个中考常考实词（${dayWordNames}）。每道课外迁移题默认隐藏推断提示，先结合语境独立作答，提交后自动展开解析与全文对照译文。</p>
+          <p class="hero-desc">当前按「${sortLabelMap[sortMode]}」为你安排了 ${todayWords.length} 个实词。刷过关的词会自动变色点亮，也可随时调整今天想学的数量。</p>
         </div>
+
         <div class="hero-stats">
           <div class="hero-stat-box">
-            <div class="hero-stat-num">${daySum.avgPct}%</div>
-            <div class="hero-stat-label">第 ${curDay} 天进度</div>
+            <div class="hero-stat-num">${todaySum.masteredWords}<span style="font-size:14px;opacity:0.65">/${todaySum.totalWords}</span></div>
+            <div class="hero-stat-label">今日已过关</div>
           </div>
           <div class="hero-stat-box">
             <div class="hero-stat-num">${globalSum.mastered}<span style="font-size:14px;opacity:0.65">/120</span></div>
-            <div class="hero-stat-label">全书已精通</div>
+            <div class="hero-stat-label">全书已过关</div>
           </div>
           <div class="hero-stat-box">
             <div class="hero-stat-num">${store.state.mistakes.length}</div>
@@ -219,31 +282,36 @@ function renderDashboard() {
       </section>
 
       <div class="section-heading">
-        <h2>第 ${curDay} 天实词 · ${dayWordNames}</h2>
-        <span>点击任意卡片进入精研工作台 · 顶部可自由切换 40 天计划</span>
+        <h2>今日实词队列 · 共 ${todayWords.length} 个</h2>
+        <span>过关变黛青绿 · 进行中变琥珀金 · 点击任意卡片开始精研</span>
       </div>
 
       <div class="day-words-grid">
-        ${dayWords
+        ${todayWords
           .map((word) => {
             const comp = store.getWordCompletion(word);
             const highItem = (word.senses || []).flatMap((s) => s.items || []).find((i) => i.highFreq)
               || (word.senses && word.senses[0] && word.senses[0].items && word.senses[0].items[0]);
-            const statusClass = comp.pct === 100 ? 'done' : comp.pct > 0 ? 'progress' : '';
-            const statusText = comp.pct === 100 ? '已完成全部闭环' : comp.pct > 0 ? `已完成 ${comp.doneSteps}/${comp.totalSteps} 步` : '尚未开始';
+            const cardCls = comp.mastered ? 'mastered' : comp.pct > 0 ? 'in-progress' : '';
+            const statusClass = comp.mastered ? 'done' : comp.pct > 0 ? 'progress' : '';
+            const statusText = comp.mastered ? '已过关' : comp.pct > 0 ? `已完成 ${comp.doneSteps}/${comp.totalSteps} 步` : '尚未开始';
             return `
-            <article class="word-entry-card" data-open-word="${word.id}">
+            <article class="word-entry-card ${cardCls}" data-open-word="${word.id}">
               <div class="word-entry-top">
                 <div class="word-entry-glyph">
                   <div class="word-big-char">${word.char}</div>
                   <div class="word-meta-col">
-                    <span class="word-code">NO.${word.code}</span>
+                    <span class="word-code">NO.${word.code} · ${escapeHtml(word.gradeLabel || '')}</span>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;">
                       ${renderWordPronounceBtns(word)}
                     </div>
                   </div>
                 </div>
-                <span class="word-freq-pill">教材 ${word.freq} 次</span>
+                ${
+                  comp.mastered
+                    ? `<span class="mastered-ribbon">✓ 已过关</span>`
+                    : `<span class="word-freq-pill">考频 ${word.freq} 次</span>`
+                }
               </div>
               <p class="word-entry-origin">${escapeHtml(word.etymology.type || '汉字')} · ${escapeHtml(word.etymology.originalMeaning || word.etymology.originDesc || '')}</p>
               ${
@@ -253,7 +321,7 @@ function renderDashboard() {
               }
               <div class="word-entry-footer">
                 <span class="word-progress-label"><span class="status-dot ${statusClass}"></span>${statusText}</span>
-                <span class="word-start-link">${comp.pct > 0 ? '继续精研' : '开始学习'} →</span>
+                <span class="word-start-link">${comp.mastered ? '复盘回顾' : comp.pct > 0 ? '继续精研' : '开始学习'} →</span>
               </div>
             </article>
           `;
@@ -631,12 +699,9 @@ function renderWordStepPassage(word) {
   const wState = store.ensureWord(word.id);
 
   const allAnswered = (p.questions || []).every((q) => Boolean(wState.passageAnswers[q.id]));
-  const activeNote =
-    ui.activeNoteKey && ui.activeNoteKey.startsWith(p.id + '-')
-      ? (p.notes || [])[Number(ui.activeNoteKey.split('-').pop())]
-      : null;
-
-  const nextWord = WORDS_DATA.find((w) => w.id === word.id + 1);
+  const sortedAll = getSortedWords(store.state.sortMode);
+  const curIdxInSorted = sortedAll.findIndex((w) => w.id === word.id);
+  const nextWord = curIdxInSorted >= 0 && curIdxInSorted < sortedAll.length - 1 ? sortedAll[curIdxInSorted + 1] : null;
   const hasStory = word.storyPractice && word.storyPractice.segments && word.storyPractice.segments.length > 0;
 
   return `
@@ -670,21 +735,11 @@ function renderWordStepPassage(word) {
           </div>
 
           ${
-            activeNote
-              ? `
-            <div style="margin-top:16px;padding:11px 14px;border-radius:10px;background:var(--celadon-soft);border:1px solid var(--celadon-border);font-size:13.5px;display:flex;justify-content:space-between;align-items:center;">
-              <span><strong style="color:var(--celadon);">${escapeHtml(activeNote.mark)} ${escapeHtml(activeNote.term)}</strong>：${escapeHtml(activeNote.desc)}</span>
-              <button type="button" id="close-note-bubble" style="font-size:12px;color:var(--ink-tertiary);">收起</button>
-            </div>
-          `
-              : ''
-          }
-
-          ${
             p.notes && p.notes.length > 0
               ? `
-            <div class="passage-notes-box">
-              ${p.notes.map((n) => `<span class="note-item-inline"><strong>${escapeHtml(n.mark)} ${escapeHtml(n.term)}</strong>${escapeHtml(n.desc)}</span>`).join('')}
+            <div style="margin-top:16px;font-size:12px;color:var(--ink-tertiary);display:flex;align-items:center;gap:6px;">
+              <span class="seal-tag idiom" style="font-size:10.5px;">气泡注释</span>
+              <span>悬停或轻点文中 ①② 角标，即可直接浮现字词释义</span>
             </div>
           `
               : ''
@@ -808,7 +863,16 @@ function renderWordStepPassage(word) {
 function renderWordStudio() {
   const word = getActiveWord();
   const wState = store.ensureWord(word.id);
-  const dayWords = getWordsForDay(word.day);
+  const comp = store.getWordCompletion(word);
+  const sortedAll = getSortedWords(store.state.sortMode);
+  const curIdx = sortedAll.findIndex((w) => w.id === word.id);
+  const prevWord = curIdx > 0 ? sortedAll[curIdx - 1] : null;
+  const nextWord = curIdx >= 0 && curIdx < sortedAll.length - 1 ? sortedAll[curIdx + 1] : null;
+  const todayWords = getTodayWords(false);
+  const pillWords = todayWords.some((w) => w.id === word.id)
+    ? todayWords
+    : [word, ...todayWords.slice(0, 4)];
+
   const hasModern = word.modernPractice && word.modernPractice.length > 0;
   const hasStory = word.storyPractice && word.storyPractice.segments && word.storyPractice.segments.length > 0;
   const allPassagesDone = (word.passages || [])
@@ -834,20 +898,23 @@ function renderWordStudio() {
 
   return `
     <div class="page-container">
-      <div class="studio-topbar">
-        <div class="studio-word-switcher">
-          <button class="word-pill-btn" data-open-word="${Math.max(1, word.id - 1)}" ${word.id <= 1 ? 'disabled style="opacity:0.35;cursor:default;"' : ''} title="上一个实词">‹</button>
-          <span style="font-size:12px;color:var(--ink-tertiary);font-weight:600;padding:0 4px;">Day ${word.day}</span>
-          ${dayWords
-            .map(
-              (w) => `
-            <button class="word-pill-btn ${w.id === word.id ? 'active' : ''}" data-open-word="${w.id}">
-              ${w.code} ${w.char}
+      <div class="studio-topbar" style="flex-wrap:wrap;">
+        <div class="studio-word-switcher" style="flex-wrap:wrap;">
+          <button class="word-pill-btn" ${prevWord ? `data-open-word="${prevWord.id}"` : 'disabled style="opacity:0.35;cursor:default;"'} title="上一个实词">‹</button>
+          ${pillWords
+            .map((w) => {
+              const c = store.getWordCompletion(w);
+              return `
+            <button class="word-pill-btn ${w.id === word.id ? 'active' : ''} ${c.mastered ? 'mastered' : ''}" data-open-word="${w.id}">
+              ${c.mastered ? '✓ ' : ''}${w.code} ${w.char}
             </button>
-          `
-            )
+          `;
+            })
             .join('')}
-          <button class="word-pill-btn" data-open-word="${Math.min(120, word.id + 1)}" ${word.id >= 120 ? 'disabled style="opacity:0.35;cursor:default;"' : ''} title="下一个实词">›</button>
+          <button class="word-pill-btn" ${nextWord ? `data-open-word="${nextWord.id}"` : 'disabled style="opacity:0.35;cursor:default;"'} title="下一个实词">›</button>
+          <button class="word-pill-btn ${comp.mastered ? 'mastered active' : ''}" id="btn-toggle-mastered" style="margin-left:4px;" title="手动标记或取消本词过关状态">
+            ${comp.mastered ? '✓ 已过关' : '标记已过关'}
+          </button>
         </div>
 
         <div class="studio-steps">
@@ -870,24 +937,22 @@ function renderWordStudio() {
 }
 
 // ============================================================================
-// 视图 3：120 实词点亮墙（全量解锁 + 搜索）
+// 视图 3：120 实词点亮墙（按考频 / 按课本年级 / 按音序 + 过关变色）
 // ============================================================================
 function renderCatalogWall() {
-  let list = [...FULL_CATALOG];
+  const mode = store.state.sortMode;
+  let list = getSortedWords(mode);
   const q = ui.wallQuery.trim().toLowerCase();
   if (q) {
-    list = list.filter(
-      (item) =>
+    list = list.filter((item) => {
+      const cat = CATALOG_MAP[item.id] || {};
+      return (
         item.char.includes(q) ||
-        item.letter.toLowerCase() === q ||
+        (cat.letter && cat.letter.toLowerCase() === q) ||
         String(item.id) === q ||
-        `day${item.day}` === q.replace(/\s+/g, '')
-    );
-  }
-  if (ui.wallSort === 'freq') {
-    list.sort((a, b) => b.freq - a.freq);
-  } else if (ui.wallSort === 'letter') {
-    list.sort((a, b) => a.letter.localeCompare(b.letter) || a.id - b.id);
+        (item.gradeLabel && item.gradeLabel.includes(q))
+      );
+    });
   }
 
   const globalSum = store.getGlobalSummary(WORDS_DATA);
@@ -897,22 +962,24 @@ function renderCatalogWall() {
       <div class="wall-controls">
         <div>
           <h2 style="font-family:var(--font-serif);font-size:24px;">中考常考 120 实词点亮墙</h2>
-          <p style="font-size:13.5px;color:var(--ink-secondary);margin-top:4px;">
-            已完整解锁全部 40 天 120 个实词（已精通 <strong>${globalSum.mastered}</strong> 词，进行中 <strong>${globalSum.inProgress}</strong> 词）。点击任意一格直接精研。
-          </p>
+          <div class="wall-legend">
+            <span class="legend-item"><span class="legend-swatch mastered"></span>已过关 (${globalSum.mastered})</span>
+            <span class="legend-item"><span class="legend-swatch progress"></span>学习中 (${globalSum.inProgress})</span>
+            <span class="legend-item"><span class="legend-swatch todo"></span>未开始 (${120 - globalSum.mastered - globalSum.inProgress})</span>
+          </div>
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <input
             type="text"
             id="wall-search-input"
             class="wall-search-input"
-            placeholder="搜汉字 / 字母 / 序号…"
+            placeholder="搜汉字 / 年级 / 字母 / 序号…"
             value="${escapeHtml(ui.wallQuery)}"
           />
           <div class="studio-steps">
-            <button class="studio-step-tab ${ui.wallSort === 'day' ? 'active' : ''}" data-wall-sort="day">40 天序</button>
-            <button class="studio-step-tab ${ui.wallSort === 'freq' ? 'active' : ''}" data-wall-sort="freq">教材高频优先</button>
-            <button class="studio-step-tab ${ui.wallSort === 'letter' ? 'active' : ''}" data-wall-sort="letter">拼音 A–Z</button>
+            <button class="studio-step-tab ${mode === 'freq' ? 'active' : ''}" data-set-sort="freq">按考频</button>
+            <button class="studio-step-tab ${mode === 'grade' ? 'active' : ''}" data-set-sort="grade">按课本年级</button>
+            <button class="studio-step-tab ${mode === 'letter' ? 'active' : ''}" data-set-sort="letter">按音序</button>
           </div>
         </div>
       </div>
@@ -920,20 +987,28 @@ function renderCatalogWall() {
       <div class="wall-grid">
         ${list
           .map((item) => {
-            const wordObj = WORDS_DATA.find((w) => w.id === item.id);
-            const comp = wordObj ? store.getWordCompletion(wordObj) : { pct: 0 };
-            const isMastered = comp.pct === 100;
-            const isProg = comp.pct > 0 && comp.pct < 100;
+            const cat = CATALOG_MAP[item.id] || {};
+            const comp = store.getWordCompletion(item);
+            const isMastered = comp.mastered;
+            const isProg = !isMastered && comp.pct > 0;
             const cls = isMastered
               ? 'wall-tile ready mastered'
               : isProg
               ? 'wall-tile ready in-progress'
               : 'wall-tile ready';
+            const subLabel = isMastered
+              ? '已过关'
+              : mode === 'grade'
+              ? `${item.gradeLabel || ''} · ${item.freq}次`
+              : mode === 'letter'
+              ? `${cat.letter || ''} · ${item.freq}次`
+              : `考频 ${item.freq}次`;
             return `
-            <button type="button" class="${cls}" data-open-word="${item.id}" title="Day ${item.day} · 教材出现 ${item.freq} 次">
+            <button type="button" class="${cls}" data-open-word="${item.id}" title="${item.gradeLabel || ''} · 教材考频 ${item.freq} 次">
               <span class="wall-tile-id">${String(item.id).padStart(2, '0')}</span>
+              ${isMastered ? '<span class="wall-tile-check">✓</span>' : ''}
               <span class="wall-tile-char">${item.char}</span>
-              <span class="wall-tile-freq">${isMastered ? '已精通' : isProg ? `${comp.pct}%` : `D${item.day} · ${item.freq}次`}</span>
+              <span class="wall-tile-freq">${subLabel}</span>
             </button>
           `;
           })
@@ -1390,6 +1465,20 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  // 点击气泡注释角标：切换气泡固定展开（适配 iPad 触控），点空白处自动关闭
+  const noteTrigger = target.closest('.note-trigger');
+  if (noteTrigger) {
+    e.stopPropagation();
+    const anchor = noteTrigger.closest('.note-anchor');
+    const wasOpen = anchor.classList.contains('open');
+    document.querySelectorAll('.note-anchor.open').forEach((el) => el.classList.remove('open'));
+    if (!wasOpen) anchor.classList.add('open');
+    return;
+  }
+  if (!target.closest('.note-popover')) {
+    document.querySelectorAll('.note-anchor.open').forEach((el) => el.classList.remove('open'));
+  }
+
   // 导航切换
   const navBtn = target.closest('[data-nav]');
   if (navBtn) {
@@ -1400,11 +1489,38 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  // 40 天上一天 / 下一天
-  const stepDayBtn = target.closest('[data-step-day]');
-  if (stepDayBtn) {
-    const delta = Number(stepDayBtn.dataset.stepDay);
-    store.setCurrentDay(store.state.currentDay + delta);
+  // 三维排序切换（按考频 / 按课本年级 / 按音序）
+  const setSortBtn = target.closest('[data-set-sort]');
+  if (setSortBtn) {
+    store.setSortMode(setSortBtn.dataset.setSort);
+    getTodayWords(true);
+    render();
+    return;
+  }
+
+  // 自由设定今天学几个实词
+  const setDailyBtn = target.closest('[data-set-daily]');
+  if (setDailyBtn) {
+    store.setDailyCount(Number(setDailyBtn.dataset.setDaily));
+    getTodayWords(true);
+    showToast(`已将今日学习目标调整为 ${store.state.dailyCount} 个实词`);
+    render();
+    return;
+  }
+
+  // 换一批未过关新词
+  if (target.closest('#btn-refresh-batch')) {
+    getTodayWords(true);
+    showToast('已为你重新抽取未过关的实词');
+    render();
+    return;
+  }
+
+  // 手动一键标记/取消已过关
+  if (target.closest('#btn-toggle-mastered')) {
+    const word = getActiveWord();
+    const nowMastered = store.toggleManualMastered(word.id);
+    showToast(nowMastered ? `「${word.char}」已标记过关并点亮变色！` : `已取消「${word.char}」的过关标记`);
     render();
     return;
   }
@@ -1417,12 +1533,10 @@ document.addEventListener('click', (e) => {
     const wObj = WORDS_DATA.find((w) => w.id === wid);
     if (wObj) {
       ui.activeWordId = wid;
-      store.setCurrentDay(wObj.day);
       ui.route = 'word';
       ui.activeStep = 'learn';
       ui.activePassageIdx = 0;
       ui.activeStoryBlank = 0;
-      ui.activeNoteKey = null;
       document.getElementById('main-canvas').scrollTop = 0;
       render();
     }
@@ -1602,22 +1716,6 @@ document.addEventListener('click', (e) => {
   const passageTab = target.closest('[data-passage-idx]');
   if (passageTab) {
     ui.activePassageIdx = Number(passageTab.dataset.passageIdx);
-    ui.activeNoteKey = null;
-    render();
-    return;
-  }
-
-  const noteBtn = target.closest('[data-note-idx]');
-  if (noteBtn) {
-    const word = getActiveWord();
-    const p = word.passages[ui.activePassageIdx];
-    const key = `${p.id}-${noteBtn.dataset.noteIdx}`;
-    ui.activeNoteKey = ui.activeNoteKey === key ? null : key;
-    render();
-    return;
-  }
-  if (target.closest('#close-note-bubble')) {
-    ui.activeNoteKey = null;
     render();
     return;
   }
@@ -1841,11 +1939,16 @@ document.addEventListener('click', (e) => {
   }
 });
 
-// 下拉切换天数 & 搜索框实时输入
+// 自定义今日学习个数
 document.addEventListener('change', (e) => {
-  if (e.target.id === 'day-selector') {
-    store.setCurrentDay(Number(e.target.value));
-    render();
+  if (e.target.id === 'custom-daily-input') {
+    const v = Number(e.target.value);
+    if (v >= 1 && v <= 20) {
+      store.setDailyCount(v);
+      getTodayWords(true);
+      showToast(`已将今日学习目标调整为 ${v} 个实词`);
+      render();
+    }
   }
 });
 

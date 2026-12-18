@@ -1,10 +1,15 @@
-// 本地持久化状态管理（单设备 localStorage · 全量 120 实词 / 12 虚词 / 10 文化常识）
+// 本地持久化状态管理（单设备 localStorage · 自由目标 / 三维排序 / 过关变色）
 const STORAGE_KEY = 'moyun_shici_v2';
 const LEGACY_KEY = 'moyun_shici_v1';
 
 const defaultState = {
-  currentDay: 1,
-  // { [wordId]: { learned, modernAnswers, modernChecked, storyBlanks, storyChecked, passageAnswers } }
+  // 排序模式：'freq' (按考频) | 'grade' (按课本年级) | 'letter' (按音序)
+  sortMode: 'freq',
+  // 用户自由选择今天学几个实词（默认 3 个）
+  dailyCount: 3,
+  // 当前“今日书案”展示的实词 ID 队列（过关后留在当页变色，可随时点“换一批”）
+  todayIds: [],
+  // { [wordId]: { learned, modernAnswers, modernChecked, storyBlanks, storyChecked, passageAnswers, manualMastered } }
   words: {},
   // 12 个虚词各自归类：{ [fwCode]: { assignments: { [sId]: bucketId }, checked: bool } }
   fwProgress: {},
@@ -20,7 +25,6 @@ function loadState() {
     if (raw) {
       return { ...structuredClone(defaultState), ...JSON.parse(raw) };
     }
-    // 温和迁移 v1 Day 1 体验版进度
     const legacyRaw = localStorage.getItem(LEGACY_KEY);
     if (legacyRaw) {
       const old = JSON.parse(legacyRaw);
@@ -53,8 +57,21 @@ export const store = {
     }
   },
 
-  setCurrentDay(day) {
-    this.state.currentDay = Math.max(1, Math.min(40, Number(day) || 1));
+  setSortMode(mode) {
+    if (['freq', 'grade', 'letter'].includes(mode)) {
+      this.state.sortMode = mode;
+      this.save();
+    }
+  },
+
+  setDailyCount(n) {
+    const num = Math.max(1, Math.min(20, Number(n) || 3));
+    this.state.dailyCount = num;
+    this.save();
+  },
+
+  setTodayIds(ids) {
+    this.state.todayIds = ids;
     this.save();
   },
 
@@ -67,9 +84,17 @@ export const store = {
         storyBlanks: {},
         storyChecked: false,
         passageAnswers: {},
+        manualMastered: false,
       };
     }
     return this.state.words[wordId];
+  },
+
+  toggleManualMastered(wordId) {
+    const w = this.ensureWord(wordId);
+    w.manualMastered = !w.manualMastered;
+    this.save();
+    return w.manualMastered;
   },
 
   ensureFw(code) {
@@ -128,7 +153,10 @@ export const store = {
     const hasModern = Boolean(word.modernPractice && word.modernPractice.length);
     const hasPassages = Boolean(word.passages && word.passages.length);
     const totalSteps = 1 + (hasModern ? 1 : 0) + (hasStory ? 1 : 0) + (hasPassages ? 1 : 0);
-    if (!w) return { doneSteps: 0, totalSteps, pct: 0 };
+    if (!w) return { doneSteps: 0, totalSteps, pct: 0, mastered: false };
+    if (w.manualMastered) {
+      return { doneSteps: totalSteps, totalSteps, pct: 100, mastered: true };
+    }
 
     let done = 0;
     if (w.learned) done++;
@@ -139,22 +167,23 @@ export const store = {
       const answeredCount = allQIds.filter((id) => w.passageAnswers && w.passageAnswers[id]).length;
       if (answeredCount === allQIds.length && allQIds.length > 0) done++;
     }
-    return { doneSteps: done, totalSteps, pct: Math.round((done / totalSteps) * 100) };
+    const pct = Math.round((done / totalSteps) * 100);
+    return { doneSteps: done, totalSteps, pct, mastered: pct === 100 };
   },
 
-  getDaySummary(wordsInDay) {
-    if (!wordsInDay.length) return { avgPct: 0, masteredWords: 0, totalWords: 0 };
+  getBatchSummary(wordsList) {
+    if (!wordsList.length) return { avgPct: 0, masteredWords: 0, totalWords: 0 };
     let totalPct = 0;
     let masteredWords = 0;
-    wordsInDay.forEach((word) => {
+    wordsList.forEach((word) => {
       const c = this.getWordCompletion(word);
       totalPct += c.pct;
-      if (c.pct === 100) masteredWords++;
+      if (c.mastered) masteredWords++;
     });
     return {
-      avgPct: Math.round(totalPct / wordsInDay.length),
+      avgPct: Math.round(totalPct / wordsList.length),
       masteredWords,
-      totalWords: wordsInDay.length,
+      totalWords: wordsList.length,
     };
   },
 
@@ -163,7 +192,7 @@ export const store = {
     let inProgress = 0;
     allWords.forEach((w) => {
       const c = this.getWordCompletion(w);
-      if (c.pct === 100) mastered++;
+      if (c.mastered) mastered++;
       else if (c.pct > 0) inProgress++;
     });
     return {
