@@ -691,8 +691,8 @@ button {
 }
 
 .hero-custom-num {
-  width: 44px;
-  padding: 3px 6px;
+  width: 50px;
+  padding: 3px 8px;
   border-radius: 99px;
   border: 1px solid rgba(255, 253, 249, 0.28);
   background: rgba(255, 253, 249, 0.15);
@@ -701,6 +701,13 @@ button {
   font-weight: 700;
   text-align: center;
   outline: none;
+  -moz-appearance: textfield;
+}
+
+.hero-custom-num::-webkit-outer-spin-button,
+.hero-custom-num::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 .hero-custom-num::placeholder {
